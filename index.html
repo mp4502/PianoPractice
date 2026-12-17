@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>谱架 · 钢琴陪练</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="score" viewBox="0 0 24 24"><path d="M12 6C9 4.2 5 4 2 5v14c3-1 7-.8 10 1 3-1.8 7-2 10-1V5c-3-1-7-.8-10 1Zm0 0v14M5.5 9h3m-3 4h3m7-4h3m-3 4h3"/></symbol>
+  <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
+  <symbol id="plug" viewBox="0 0 24 24"><path d="m14 8 5-5m-1 9 5-5M4 20l4-4m-2-6 8 8m-9-9 1 1-2 2a4 4 0 0 0 0 6l2 2a4 4 0 0 0 6 0l2-2 1 1M9 5l10 10m-9-9 1-1a3 3 0 0 1 4 0l4 4a3 3 0 0 1 0 4l-1 1"/></symbol>
+  <symbol id="step" viewBox="0 0 24 24"><path d="M9 17V5l11-2v12M9 9l11-2"/><ellipse cx="6" cy="17" rx="3" ry="2.6"/><ellipse cx="17" cy="15" rx="3" ry="2.6"/></symbol>
+  <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4"/></symbol>
+  <symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3.5 10A9 9 0 1 1 5 18"/></symbol>
+  <symbol id="left" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="right" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="speaker" viewBox="0 0 24 24"><path d="M4 9h4l5-5v16l-5-5H4ZM16.5 8.5a5 5 0 0 1 0 7M19 5a9 9 0 0 1 0 14"/></symbol>
+  <symbol id="piano" viewBox="0 0 24 24"><rect x="1.5" y="4.5" width="21" height="15" rx="2"/><path d="M7 5v14m5-14v14m5-14v14M6 5h2v8H6zm10 0h2v8h-2z" fill="currentColor"/></symbol>
+  <symbol id="undo" viewBox="0 0 24 24"><path d="M4 5v6h6M4 11c5-6 17-6 17 5v2"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+  <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor"/></symbol>
+  <symbol id="tick" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+</svg>
+<main id="ink-score">
+  <header class="top">
+    <div class="brand">
+      <svg width="39" height="39" viewBox="0 0 40 40" aria-hidden="true">
+        <rect width="40" height="40" rx="12" fill="currentColor"/>
+        <path d="m15 12 15-4v17h-2.5V14l-10 2.7V28H15z" fill="white"/>
+        <g fill="white" transform="rotate(-16 20 26)"><ellipse cx="12.3" cy="26.2" rx="4.7" ry="3.5"/><ellipse cx="25" cy="26.2" rx="4.7" ry="3.5"/></g>
+      </svg>
+      谱架
+    </div>
+    <nav aria-label="乐谱和设备">
+      <button data-id="openScore"><svg><use href="#score"/></svg>导入乐谱</button>
+      <button data-id="openTake"><svg><use href="#upload"/></svg>导入演奏</button>
+      <button data-id="midi" class="connect" hidden><svg><use href="#plug"/></svg><span data-id="midiLabel">连接钢琴</span></button>
+      <input data-id="scoreFile" type="file" accept=".musicxml,.xml,.mxl" hidden aria-label="选择 MusicXML 乐谱">
+      <input data-id="takeFile" type="file" accept=".mid,.midi" hidden aria-label="选择演奏 MIDI">
+    </nav>
+  </header>
+  <div data-id="live" class="port" hidden><label>MIDI 输入 <select data-id="inputPort" aria-label="MIDI 输入端口"></select></label></div>
+  <div data-id="error" class="error" role="alert" hidden></div>
+  <section class="heading" aria-label="曲目">
+    <div class="row song">
+      <h1 data-id="title">晨光练习曲</h1>
+      <label class="picker arrange" data-id="arrange">
+        <select data-id="version" aria-label="内置曲目版本"><option value="single">单手版</option><option value="grand">双手版</option></select>
+        <svg><use href="#down"/></svg>
+      </label>
+      <button data-id="example" hidden>回到内置曲目</button>
+    </div>
+    <div data-id="pickScope" class="row">
+      <label class="caption" for="scope">练习范围</label>
+      <div class="picker"><select data-id="scope" id="scope" aria-label="练习范围"></select><svg><use href="#down"/></svg></div>
+    </div>
+    <button data-id="returnReview" hidden><svg><use href="#left"/></svg>返回复盘</button>
+    <button data-id="exit" hidden><svg><use href="#left"/></svg>返回练习</button>
+  </section>
+  <section class="workspace" aria-label="钢琴练习">
+    <div class="stage">
+      <div class="shell">
+        <div class="lip"><canvas width="200" height="200" data-id="paper" role="img" aria-label="五线谱"></canvas></div>
+      </div>
+      <div class="stageFoot">
+        <span data-id="paperCaption">墨水屏预览 · 200 × 200</span>
+        <div class="jump" data-id="pages" hidden>
+          <button data-id="prev" aria-label="上一页"><svg><use href="#left"/></svg></button>
+          <span data-id="page"></span>
+          <button data-id="next" aria-label="下一页"><svg><use href="#right"/></svg></button>
+        </div>
+      </div>
+    </div>
+    <div class="panel">
+      <div data-id="study" class="block">
+        <div class="modes" role="group" aria-label="练习模式">
+          <button data-id="step" aria-pressed="true"><svg><use href="#step"/></svg>逐音练习</button>
+          <button data-id="flow" aria-pressed="false"><svg><use href="#wave"/></svg>连贯练习</button>
+        </div>
+        <div data-id="guide" class="guide">
+          <div class="row between">
+            <strong data-id="measure"></strong>
+            <span data-id="progress" class="caption"></span>
+          </div>
+          <progress data-id="bar" aria-label="逐音练习进度" value="0" max="16"></progress>
+          <div class="target">
+            <span class="caption" data-id="targetLabel">应弹</span>
+            <b data-id="notes"></b>
+            <button data-id="hearTarget" class="round" aria-label="听当前音" title="听当前音"><svg><use href="#speaker"/></svg></button>
+          </div>
+          <div data-id="hint" class="hint" role="status"></div>
+        </div>
+        <div data-id="record" class="record" hidden>
+          <div class="row between">
+            <strong data-id="status"></strong>
+            <button data-id="sample" class="link">复盘示例<svg><use href="#right"/></svg></button>
+            <button data-id="discard" class="link" hidden><svg><use href="#reset"/></svg>重新弹</button>
+          </div>
+          <div class="hint" data-id="info"></div>
+          <div class="tempo row between">
+            <label><input data-id="timing" type="checkbox">核对节奏</label>
+            <label>♩ = <input data-id="bpm" type="number" step="1" min="20" max="300" value="80" aria-label="每分钟四分音符数"> BPM</label>
+          </div>
+        </div>
+        <div class="actions">
+          <button data-id="play" class="primary"><svg><use href="#play"/></svg><span>听原谱</span></button>
+          <button data-id="clear"><svg><use href="#reset"/></svg>重新开始</button>
+          <button data-id="find" class="primary" hidden><svg><use href="#stop"/></svg>结束并对比</button>
+        </div>
+      </div>
+      <div data-id="complete" class="block" hidden>
+        <div class="eyebrow"><svg><use href="#tick"/></svg>逐音练习完成</div>
+        <h2 data-id="doneTitle"></h2>
+        <div data-id="doneInfo" class="hint" role="status"></div>
+        <div class="actions">
+          <button data-id="repeat"><svg><use href="#reset"/></svg>再练一次</button>
+          <button data-id="continue" class="primary">连贯练习<svg><use href="#right"/></svg></button>
+        </div>
+      </div>
+      <div data-id="review" class="block" hidden>
+        <div class="row between">
+          <strong data-id="reviewTitle">练习复盘</strong>
+          <div class="jump" data-id="seek">
+            <button data-id="back" aria-label="上一处差异"><svg><use href="#left"/></svg></button>
+            <span data-id="index"></span>
+            <button data-id="forward" aria-label="下一处差异"><svg><use href="#right"/></svg></button>
+          </div>
+        </div>
+        <div class="row between overview">
+          <div data-id="summary" class="summary"></div>
+          <select data-id="locations" aria-label="跳到有差异的小节"></select>
+        </div>
+        <div class="detail" aria-live="polite">
+          <div class="row"><strong data-id="kind"></strong><span data-id="where"></span></div>
+          <div data-id="diff"></div>
+        </div>
+        <div class="actions">
+          <button data-id="hear"><svg><use href="#speaker"/></svg><span>听对比</span></button>
+          <button data-id="drill" class="primary">只练错的小节</button>
+          <button data-id="retry" class="primary"><svg><use href="#reset"/></svg>再弹一次</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section data-id="deck" class="deck" aria-label="模拟钢琴">
+    <div class="keybar">
+      <button data-id="keyboard" class="deckTitle" aria-controls="keys" aria-expanded="true">
+        <svg><use href="#piano"/></svg>模拟琴键<svg class="arrow"><use href="#down"/></svg>
+      </button>
+      <div class="jump octaves" data-id="octaves">
+        <button data-id="lower" aria-label="低八度"><svg><use href="#left"/></svg></button>
+        <span data-id="octave"></span>
+        <button data-id="higher" aria-label="高八度"><svg><use href="#right"/></svg></button>
+      </div>
+      <div class="row tools" data-id="tools">
+        <label data-id="hints"><input type="checkbox" data-id="highlight" checked>琴键提示</label>
+        <button data-id="chord" aria-pressed="false" hidden>同拍加音</button>
+        <button data-id="undo"><svg><use href="#undo"/></svg>撤回</button>
+      </div>
+    </div>
+    <div data-id="keys" id="keys" class="keys" role="group" aria-label="试弹琴键"></div>
+  </section>
+</main>
+<script src="compare.js"></script>
+<script src="score.js"></script>
+<script src="practice.js"></script>
+<script src="engrave.js"></script>
+<script src="audio.js"></script>
+<script src="device.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

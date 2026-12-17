@@ -1,0 +1,200 @@
+(function(root){
+  'use strict';
+  const {sorted}=root.InkCompare;
+  const chars='CDEFGAB', offsets=[0,2,4,5,7,9,11];
+  const each=(el,n)=>Array.from(el?.children||[]).filter(x=>x.localName===n);
+  const one=(el,n)=>each(el,n)[0];
+  const val=(el,n,f='')=>one(el,n)?.textContent.trim()||f;
+  const durationValues=[4,3,2,1.5,1,.75,.5,.375,.25];
+  function pitchOf(n,flats=false) {
+    const ix=(flats?[0,1,1,2,2,3,4,4,5,5,6,6]:[0,0,1,1,2,3,3,4,4,5,5,6])[n%12];
+    return {n,step:(Math.floor(n/12)-1)*7+ix,alter:n%12-offsets[ix]};
+  }
+  function written(p) {
+    return chars[p.step%7]+(['♭','','♯'][p.alter+1])+Math.floor(p.step/7);
+  }
+  function xmlRoot(src) {
+    if(src.length>6e6 || /<!ENTITY/i.test(src)) throw Error('谱面过大或含自定义 XML 实体。');
+    const d=new DOMParser().parseFromString(src,'application/xml');
+    if(d.querySelector('parsererror'))throw Error('XML 无法解析，请重新导出 MusicXML。');
+    return d.documentElement;
+  }
+  function makeScore(title,bars,tempo) {
+    const lines=[],pages=[],events=[];
+    const grand=bars.some(bar=>bar.parts.length===2);
+    for (const bar of bars) {
+      const positions=sorted(bar.parts.flatMap(p=>p.items.map(x=>x.at)));
+      if(!positions.length) positions.push(0);
+      let start=0;
+      while(start<positions.length) {
+        let stop=start, width=0;
+        while(stop<positions.length) {
+          const at=positions[stop];
+          const dense=bar.parts.some(p=>p.items.some(g=>g.at===at && g.pitches.some(v=>v.alter||v.natural)));
+          const w=dense?24:18;
+          if(width+w>144 && stop>start)break;
+          width+=w;stop++;
+        }
+        const columns=positions.slice(start,stop);
+        const line={...bar,index:lines.length,columns,first:start===0,last:stop===positions.length,events:[],
+          parts:bar.parts.map(p=>({...p,items:p.items.filter(x=>columns.includes(x.at))}))};
+        for(const at of columns) {
+          const notes=bar.parts.flatMap((p,staff)=>p.items.filter(g=>g.at===at).flatMap(g=>g.pitches.map(x=>({...x,staff}))));
+          if(!notes.length)continue;
+          const event={line:line.index,bar:bar.id,label:bar.label,at,beat:1+at*bar.den/4,time:bar.start+at,
+                       pitches:notes,notes:sorted(notes.map(v=>v.n))};
+          events.push(event);line.events.push(event);
+        }
+        lines.push(line);start=stop;
+      }
+    }
+    if(!events.length)throw Error('乐谱里没有可弹奏的音。');
+    const size=grand?1:2;
+    for(let k=0;k<lines.length;k+=size){
+      const group=lines.slice(k,k+size);
+      pages.push({lines:group,events:group.flatMap(x=>x.events)});
+    }
+    return {title,tempo,lines,pages,events,grand};
+  }
+  function readXml(src,fileTitle='练习曲') {
+    const doc=xmlRoot(src);
+    if(doc.localName!=='score-partwise')throw Error('请选择按声部保存的 MusicXML（score-partwise）。');
+    const parts=each(doc,'part');
+    if(parts.length!==1)throw Error('请选择单个钢琴声部，可包含高低音两行。多乐器请先分谱。');
+    const title=val(one(doc,'work'),'work-title')||val(doc,'movement-title')||fileTitle;
+    let divisions=1,num=4,den=4,clock=0,staves=1,bpm=0;
+    const clefs=['G','F'],bars=[];
+    const measures=each(parts[0],'measure');
+    if(measures.length>1500) throw Error('请截取不超过 1500 小节的片段。');
+    for(const m of measures){
+      const label=(m.getAttribute('number')||String(bars.length+1)).slice(0,8);
+      function invalid(msg){throw Error('第 '+label+' 小节'+msg);}
+      let at=0,end=0,prior=null;
+      const groups=[[],[]];
+      for(const e of m.children) {
+        const tag=e.localName;
+        if(tag==='attributes'){
+          if(at && (one(e,'time')||one(e,'clef')))invalid('有小节内换拍或换谱号，请分段。');
+          const time=one(e,'time');
+          if(time){num=Number(val(time,'beats'));den=Number(val(time,'beat-type'));}
+          divisions=Number(val(e,'divisions',divisions));
+          staves=Number(val(e,'staves',staves));
+          if(!(divisions>0 && divisions<=1e7 && num>=1 && num<=32 && [1,2,4,8,16,32].includes(den)))invalid('的拍号或时值不支持。');
+          if(![1,2].includes(staves)||one(e,'transpose'))invalid('只支持未移调的单、双行钢琴谱。');
+          for(const c of each(e,'clef')) {
+            const k=Number(c.getAttribute('number')||1)-1, sign=val(c,'sign');
+            const canonical=sign==='G'?2:4;
+            if(![0,1].includes(k)||!['G','F'].includes(sign)||Number(val(c,'line',canonical))!==canonical||Number(val(c,'clef-octave-change',0)))invalid('仅支持常用高音、低音谱号。');
+            clefs[k]=sign;
+          }
+        } else if(tag==='direction' || tag==='sound') {
+          const sound=tag==='sound'?e:one(e,'sound');
+          const speed=Number(sound?.getAttribute('tempo'));
+          if(!bpm && speed>=20 && speed<=300)bpm=Math.round(speed);
+          if(one(one(e,'direction-type'),'octave-shift'))invalid('含八度移位线，请先展开。');
+        } else if(['backup','forward','note'].includes(tag)) {
+          const d=Number(val(e,'duration'))/divisions;
+          if(tag!=='note'){
+            if(!(d>0 && d<1e4))invalid('的声部时间有误。');
+            at+=tag==='backup'?-d:d;at=Math.round(at*1e6)/1e6;
+            if(at<0)invalid('的声部时间超出范围。');
+            end=Math.max(end,at);prior=null;continue;
+          }
+          const staff=Number(val(e,'staff',1))-1;
+          if(![0,1].includes(staff))invalid('超过两个谱表。');
+          staves=Math.max(staves,staff+1);
+          if(groups[staff].length>=128)invalid('音符过密，请分成短句。');
+          if(one(e,'grace')||one(e,'time-modification')||one(e,'tie')||one(one(e,'notations'),'tied'))
+            invalid('有倚音、连音组或延音线。请先导出简化谱，避免误判。');
+          const rest=one(e,'rest'),fullRest=rest?.getAttribute('measure')==='yes';
+          if(!Number.isFinite(d)||d<=0||d>64||(!fullRest && !durationValues.includes(d)))invalid('有不支持的音符时值。');
+          let item;
+          if(one(e,'chord')) {
+            if(!prior || prior.staff!==staff || prior.d!==d || prior.rest || rest)invalid('和弦声部或时值过于复杂。');
+            item=prior;
+          } else {
+            item={at,d,staff,pitches:[],rest:!!rest,fullRest};groups[staff].push(item);
+            at+=d;end=Math.max(end,at);prior=item;
+          }
+          if(!rest){
+            const p=one(e,'pitch'), ix=chars.indexOf(val(p,'step','?')),oct=Number(val(p,'octave',NaN)),alt=Number(val(p,'alter',0));
+            if(ix===-1 || !Number.isInteger(oct) || ![-1,0,1].includes(alt))invalid('有无法显示的音高。');
+            const n=(oct+1)*12+offsets[ix]+alt,step=oct*7+ix;
+            if(n<21 || n>108 || Math.abs(step-(clefs[staff]==='G'?34:22))>11)invalid('有超出小屏加线范围的音符。');
+            item.pitches.push({n,step,alter:alt});
+          }
+        }
+      }
+      const parts=groups.slice(0,staves).map((items,h)=>{
+        let last=0;const state=new Map();
+        for(const g of items.sort((a,b)=>a.at-b.at)) {
+          if(g.at<last) invalid('同一谱表有独立复调声部。请先拆分左右手。');
+          if(g.pitches.length>5 || (g.pitches.length && Math.max(...g.pitches.map(p=>p.step))-Math.min(...g.pitches.map(p=>p.step))>13))invalid('和弦超过小屏显示范围。');
+          for(const p of g.pitches){
+            p.natural=!!state.get(p.step)&&!p.alter;
+            state.set(p.step,p.alter);
+          }
+          last=g.at+g.d;
+        }
+        return {sign:clefs[h],items};
+      });
+      bars.push({id:bars.length,label,start:clock,num,den,parts});
+      clock+=end||num*4/den;
+    }
+    return makeScore(title,bars,bpm||80);
+  }
+  async function extractScore(bytes) {
+    const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const u16=p=>view.getUint16(p,true),u32=p=>view.getUint32(p,true);
+    const utf=new TextDecoder();
+    let pos=bytes.length-22;
+    while(pos>=Math.max(0,bytes.length-65557) && u32(pos)!==0x06054b50)pos--;
+    if(pos<0 || u32(pos)!==0x06054b50)throw Error('MXL 文件目录不完整。');
+    const entries=new Map(),count=u16(pos+10);
+    pos=u32(pos+16);
+    for(let k=0;k<count;k++){
+      if(u32(pos)!==0x02014b50)throw Error('MXL 目录无效。');
+      const size=u16(pos+28),name=utf.decode(bytes.subarray(pos+46,pos+46+size));
+      entries.set(name,{offset:u32(pos+42),method:u16(pos+10),len:u32(pos+20),size:u32(pos+24)});
+      pos+=46+size+u16(pos+30)+u16(pos+32);
+    }
+    async function open(name) {
+      const e=entries.get(name);
+      if(!e || u32(e.offset)!==0x04034b50)throw Error('MXL 中找不到乐谱。');
+      const start=e.offset+30+u16(e.offset+26)+u16(e.offset+28);
+      if(e.size>6000000 || start+e.len>bytes.length)throw Error('MXL 内容过大或不完整。');
+      const data=bytes.subarray(start,start+e.len);
+      if(e.method===0)return utf.decode(data);
+      if(e.method!==8 || typeof DecompressionStream==='undefined')throw Error('请改用未压缩的 .musicxml 文件。');
+      const reader=new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+      const output=new Uint8Array(e.size);
+      let used=0;
+      while(true){
+        const {done,value}=await reader.read();if(done)break;
+        if(used+value.length>output.length){await reader.cancel();throw Error('MXL 解压长度不符。');}
+        output.set(value,used);used+=value.length;
+      }
+      if(used!==output.length)throw Error('MXL 文件截断。');
+      return utf.decode(output);
+    }
+    const container=xmlRoot(await open('META-INF/container.xml'));
+    return open(one(one(container,'rootfiles'),'rootfile')?.getAttribute('full-path'));
+  }
+  async function readFile(bytes,title){
+    const src=bytes[0]===80&&bytes[1]===75?await extractScore(bytes):new TextDecoder().decode(bytes);
+    return readXml(src,title);
+  }
+  function demo(grand=false){
+    const bars=[[60,62,64,67],[69,67,64,60],[65,64,62,65],[64,62,60,60]].map((notes,id)=>({
+      id,label:String(id+1),start:id*4,num:4,den:4,
+      parts:[{sign:'G',items:notes.map((n,at)=>({at,d:1,pitches:[pitchOf(n)]}))}]
+    }));
+    if(grand)bars.forEach((bar,id)=>{
+      const bass=[[48,43],[45,48],[41,43],[43,48]][id];
+      bar.parts.push({sign:'F',items:bass.map((n,j)=>({at:j*2,d:2,pitches:[pitchOf(n)]}))});
+    });
+    return makeScore('晨光练习曲',bars,80);
+  }
+  root.InkScore={readXml,readFile,demo,pitchOf,written};
+  if(typeof module!=='undefined' && module.exports)module.exports=root.InkScore;
+})(globalThis);
