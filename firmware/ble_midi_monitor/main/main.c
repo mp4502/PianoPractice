@@ -1,0 +1,589 @@
+/* BLE MIDI instrument -> ESP32-S3 -> e-paper. No MIDI commands are sent to the piano. */
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_attr.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "nvs_flash.h"
+#include "nimble/nimble_port.h"
+#include "nimble/nimble_port_freertos.h"
+#include "host/ble_hs.h"
+#include "host/util/util.h"
+#include "ble_midi.h"
+#include "board.h"
+
+extern void ble_store_config_init(void);
+
+static const char *TAG = "piano";
+// NimBLE expects the 128-bit UUID bytes least-significant first.
+// 03B80E5A-EDE8-4B33-A751-6CE34EC4C700
+static const ble_uuid128_t midi_service = BLE_UUID128_INIT(
+    0x00, 0xc7, 0xc4, 0x4e, 0xe3, 0x6c, 0x51, 0xa7,
+    0x33, 0x4b, 0xe8, 0xed, 0x5a, 0x0e, 0xb8, 0x03);
+// 7772E5DB-3868-4112-A1A9-F2669D106BF3
+static const ble_uuid128_t midi_io = BLE_UUID128_INIT(
+    0xf3, 0x6b, 0x10, 0x9d, 0x66, 0xf2, 0xa9, 0xa1,
+    0x12, 0x41, 0x68, 0x38, 0xdb, 0xe5, 0x72, 0x77);
+
+// Request a short interval for live piano input. The peer can update it later.
+static const struct ble_gap_conn_params midi_connection = {
+    .scan_itvl = BLE_GAP_SCAN_ITVL_MS(10),
+    .scan_window = BLE_GAP_SCAN_WIN_MS(10),
+    .itvl_min = BLE_GAP_CONN_ITVL_MS(11.25),
+    .itvl_max = BLE_GAP_CONN_ITVL_MS(15),
+    .supervision_timeout = BLE_GAP_INITIAL_SUPERVISION_TIMEOUT,
+};
+
+typedef struct {
+    uint32_t generation;
+    int64_t rx_ms;
+    uint16_t len;
+    uint8_t data[BLE_ATT_ATTR_MAX_LEN];
+} notification_t;
+
+static QueueHandle_t packets, views, inputs;
+static struct ble_npl_callout input_timer;
+static device_picker_t picker;
+static device_t selected;
+static bool rejoin;
+static enum { SCANNING, CHOOSING, CONNECTING, DISCOVERING, READY, SWITCHING, REJECTED, FAILED } state;
+static uint8_t own_addr_type;
+static int gap_event(struct ble_gap_event *event, void *arg);
+
+// All menu commands and connection callbacks run on the NimBLE host task.
+static struct {
+    uint16_t conn, start, end, value, cccd;
+    bool waiting_for_security;
+} piano = {.conn = BLE_HS_CONN_HANDLE_NONE};
+
+// The BLE host owns the scan list. The display gets an immutable two-row
+// snapshot and returns its generation with each tap, never a live pointer.
+static unsigned page, instrument_count;
+static bool show_all;
+static uint32_t generation;
+static int first_note = -1;
+static const char *reason;
+
+static void present(view_kind_t kind)
+{
+    panel_view_t view = {
+        .generation = ++generation, .kind = kind, .page = page, .all = show_all,
+        .visible = picker.visible, .total = picker.count, .first_note = first_note,
+        .reason = reason,
+    };
+    if (kind == VIEW_LIST) {
+        for (unsigned row = 0; row < ROWS; ++row) {
+            const device_t *d = picker_select(&picker, page * ROWS + row + 1);
+            if (d) {
+                view.row[row] = *d;
+            }
+        }
+    } else {
+        view.row[0] = selected;
+    }
+    xQueueOverwrite(views, &view);
+}
+
+static void display_task(void *arg)
+{
+    static DMA_ATTR uint8_t pixels[PANEL_BYTES];
+    panel_view_t view = {0};
+    bool panel_ok = board_display_init() == ESP_OK;
+    bool touch_ok = board_touch_init() == ESP_OK;
+    bool visible = false;
+    touch_gate_t gate = {0};
+    for (;;) {
+        board_poll_power();
+        if (xQueueReceive(views, &view, pdMS_TO_TICKS(30)) == pdTRUE) {
+            if (!panel_ok) {
+                continue;
+            }
+            if (!touch_ok) {
+                view.kind = VIEW_TOUCH_ERROR;
+            }
+            panel_render(&view, pixels);
+            esp_err_t rc = board_present(pixels);
+            if (rc != ESP_OK) {
+                ESP_LOGE(TAG, "Display refresh: %s", esp_err_to_name(rc));
+                rc = board_present(pixels);
+            }
+            visible = (rc == ESP_OK);
+            continue; // Pick up a newer snapshot before reading another touch.
+        }
+        if (!touch_ok || !visible) {
+            continue;
+        }
+        unsigned x = 0, y = 0;
+        int contact = board_touch_read(&x, &y);
+        int action = panel_contact(&gate, &view, contact, x, y);
+        if (action != ACT_NONE) {
+            panel_input_t tap = {.generation = view.generation, .action = action};
+            xQueueSend(inputs, &tap, 0);
+        }
+    }
+}
+
+static void receive_event(const midi_event_t *event, void *context)
+{
+    const notification_t *packet = context;
+    static uint32_t reported;
+    if (packet->generation && reported != packet->generation &&
+        (event->status & 0xf0) == 0x90 && event->data2) {
+        const panel_input_t input = {.generation = packet->generation,
+                                     .action = ACT_NOTE, .note = event->data1};
+        if (xQueueSend(inputs, &input, 0) == pdTRUE) {
+            reported = packet->generation;
+        }
+    }
+#ifdef CONFIG_PIANO_SERIAL_DEBUG
+    char line[96];
+    midi_format(line, sizeof(line), event);
+    printf("rx=%" PRId64 " %s\n", packet->rx_ms, line);
+#endif
+}
+
+static void midi_task(void *arg)
+{
+    notification_t packet;
+    for (;;) {
+        if (xQueueReceive(packets, &packet, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+#ifdef CONFIG_PIANO_DUMP_RAW
+        ESP_LOG_BUFFER_HEX("BLE MIDI", packet.data, packet.len);
+#endif
+        if (!ble_midi_decode(packet.data, packet.len, receive_event, &packet)) {
+            ESP_LOGW(TAG, "Malformed BLE MIDI notification (%u bytes)", packet.len);
+        }
+    }
+}
+
+static void enqueue_packet(struct os_mbuf *om)
+{
+    // The mbuf chain belongs to NimBLE and expires on return from this callback.
+    notification_t packet = {
+        .generation = first_note < 0 ? generation : 0,
+        .rx_ms = esp_timer_get_time() / 1000, .len = OS_MBUF_PKTLEN(om),
+    };
+    if (packet.len > sizeof(packet.data) ||
+        os_mbuf_copydata(om, 0, packet.len, packet.data) != 0) {
+        ESP_LOGW(TAG, "Invalid notification length: %u", packet.len);
+        return;
+    }
+    if (xQueueSend(packets, &packet, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "MIDI queue full, dropped one notification");
+    }
+}
+
+static void clear_peer(void)
+{
+    memset(&piano, 0, sizeof(piano));
+    piano.conn = BLE_HS_CONN_HANDLE_NONE;
+}
+
+static void start_scan(bool reconnect)
+{
+    memset(&picker, 0, sizeof(picker));
+    rejoin = reconnect;
+    page = instrument_count = 0;
+    show_all = false;
+    state = SCANNING;
+    present(rejoin ? VIEW_REJOIN : VIEW_SCAN);
+    const struct ble_gap_disc_params params = {.passive = 0, .filter_duplicates = 1};
+    int rc = ble_gap_disc(own_addr_type, 6000, &params, gap_event, NULL);
+    if (rc) {
+        state = FAILED;
+        selected = (device_t){.name = "扫描失败"};
+        reason = "请重新扫描";
+        present(VIEW_ERROR);
+    }
+}
+
+static void observe(const struct ble_gap_disc_desc *disc)
+{
+    const bool connectable = disc->event_type == BLE_HCI_ADV_RPT_EVTYPE_ADV_IND;
+    if (state != SCANNING ||
+        (!connectable && disc->event_type != BLE_HCI_ADV_RPT_EVTYPE_SCAN_RSP)) {
+        return;
+    }
+    struct ble_hs_adv_fields adv;
+    if (ble_hs_adv_parse_fields(&adv, disc->data, disc->length_data)) {
+        // An unsupported AD field should not obscure a valid scan response.
+        memset(&adv, 0, sizeof(adv));
+    }
+    bool midi = adv.svc_data_uuid128_len >= sizeof(midi_service.value) &&
+                memcmp(adv.svc_data_uuid128, midi_service.value, sizeof(midi_service.value)) == 0;
+    for (unsigned i = 0; i < adv.num_uuids128 && !midi; ++i) {
+        midi = ble_uuid_cmp(&adv.uuids128[i].u, &midi_service.u) == 0;
+    }
+    device_id_t id = {.type = disc->addr.type};
+    memcpy(id.bytes, disc->addr.val, sizeof(id.bytes));
+    picker_observe(&picker, id, disc->rssi, connectable, midi,
+                   adv.name, adv.name_len, adv.name_is_complete);
+}
+
+static void connect_device(const device_t *d)
+{
+    selected = *d;
+    reason = "请检查乐器蓝牙";
+    first_note = -1;
+    ble_addr_t addr = {.type = d->id.type};
+    memcpy(addr.val, d->id.bytes, sizeof(addr.val));
+    state = CONNECTING;
+    present(VIEW_CONNECT);
+    int rc = ble_gap_connect(own_addr_type, &addr, 10000, &midi_connection, gap_event, NULL);
+    if (rc) {
+        ESP_LOGW(TAG, "Connect request failed (%d)", rc);
+        state = FAILED;
+        present(VIEW_ERROR);
+    }
+}
+
+static void scan_complete(void)
+{
+    picker_finish(&picker);
+    instrument_count = picker.visible;
+    state = CHOOSING;
+    if (rejoin) {
+        rejoin = false;
+        const device_t *same = picker_find(&picker, selected.id);
+        if (same) {
+            connect_device(same);
+            return;
+        }
+    }
+    present(VIEW_LIST);
+}
+
+static void disconnected(void)
+{
+    bool rescan = state == SWITCHING;
+    bool reconnect = state == READY;
+    clear_peer();
+    if (rescan || reconnect) {
+        start_scan(reconnect);
+    } else {
+        state = FAILED;
+        present(VIEW_ERROR);
+    }
+}
+
+static void stop_connection(bool rescan)
+{
+    state = rescan ? SWITCHING : REJECTED;
+    if (rescan) {
+        present(VIEW_CLOSING);
+    }
+    int rc = ble_gap_terminate(piano.conn, BLE_ERR_REM_USER_CONN_TERM);
+    if (rc == BLE_HS_ENOTCONN) {
+        disconnected();
+    } else if (rc && rc != BLE_HS_EALREADY) {
+        state = REJECTED;
+        reason = "断开失败，请重试";
+        present(VIEW_ERROR);
+    }
+}
+
+static void disconnect_bad_peer(const char *step, int status)
+{
+    ESP_LOGW(TAG, "%s failed (status=%d), disconnecting", step, status);
+    stop_connection(false);
+}
+
+static void handle_input(const panel_input_t *in)
+{
+    if (in->generation != generation) {
+        return;
+    }
+    int cmd = in->action;
+    if (cmd == ACT_NOTE && state == READY && first_note < 0) {
+        first_note = in->note;
+        present(VIEW_READY);
+    } else if (cmd == ACT_SCAN) {
+        if (state == SCANNING) {
+            rejoin = false;
+            present(VIEW_SCAN);
+        } else if (state == CHOOSING || state == FAILED) {
+            start_scan(false);
+        } else if (state == CONNECTING) {
+            state = SWITCHING;
+            present(VIEW_CLOSING);
+            // If connection wins the race, the CONNECT callback closes it.
+            int rc = ble_gap_conn_cancel();
+            if (rc && rc != BLE_HS_EALREADY) {
+                ESP_LOGW(TAG, "Cancel pending (%d)", rc);
+            }
+        } else if (state != SWITCHING) {
+            stop_connection(true);
+        }
+    } else if (cmd == ACT_BACK && state == FAILED) {
+        state = CHOOSING;
+        present(VIEW_LIST);
+    } else if (state == CHOOSING) {
+        if (cmd == ACT_FILTER) {
+            show_all = !show_all;
+            picker.visible = show_all ? picker.count : instrument_count;
+            page = 0;
+            present(VIEW_LIST);
+        } else if (cmd == ACT_NEXT && picker.visible > ROWS) {
+            page = (page + 1) % ((picker.visible + ROWS - 1) / ROWS);
+            present(VIEW_LIST);
+        } else if (cmd > 0) {
+            const device_t *d = picker_select(&picker, cmd);
+            if (d && ((unsigned)cmd - 1) / ROWS == page) {
+                connect_device(d);
+            }
+        }
+    }
+}
+
+static void poll_input(struct ble_npl_event *event)
+{
+    panel_input_t in;
+    while (xQueueReceive(inputs, &in, 0) == pdTRUE) {
+        handle_input(&in);
+    }
+    int rc = ble_npl_callout_reset(&input_timer, ble_npl_time_ms_to_ticks32(40));
+    if (rc) {
+        ESP_LOGE(TAG, "Input timer failed: %d", rc);
+    }
+}
+
+static int subscribed(uint16_t conn, const struct ble_gatt_error *error,
+                      struct ble_gatt_attr *attr, void *arg)
+{
+    if (state != DISCOVERING || conn != piano.conn) {
+        return 0;
+    }
+    if (error->status) {
+        reason = "订阅失败，请重新连接";
+        disconnect_bad_peer("CCCD write", error->status);
+    } else {
+        state = READY;
+        present(VIEW_READY);
+    }
+    return 0;
+}
+
+static int descriptor_found(uint16_t conn, const struct ble_gatt_error *error,
+                            uint16_t value_handle, const struct ble_gatt_dsc *dsc, void *arg)
+{
+    if (state != DISCOVERING || conn != piano.conn) {
+        return 0;
+    }
+    if (error->status == 0) {
+        if (value_handle == piano.value &&
+            ble_uuid_cmp(&dsc->uuid.u, BLE_UUID16_DECLARE(BLE_GATT_DSC_CLT_CFG_UUID16)) == 0) {
+            piano.cccd = dsc->handle;
+        }
+    } else if (error->status == BLE_HS_EDONE && piano.cccd) {
+        const uint8_t notify[] = {1, 0};
+        int rc = ble_gattc_write_flat(conn, piano.cccd, notify, sizeof(notify), subscribed, NULL);
+        if (rc) {
+            disconnect_bad_peer("Enable notifications", rc);
+        }
+    } else {
+        disconnect_bad_peer("MIDI CCCD discovery", error->status);
+    }
+    return 0;
+}
+
+static int characteristic_found(uint16_t conn, const struct ble_gatt_error *error,
+                                const struct ble_gatt_chr *chr, void *arg)
+{
+    if (state != DISCOVERING || conn != piano.conn) {
+        return 0;
+    }
+    if (error->status == 0) {
+        if (!piano.value && ble_uuid_cmp(&chr->uuid.u, &midi_io.u) == 0 &&
+            (chr->properties & BLE_GATT_CHR_PROP_NOTIFY)) {
+            piano.value = chr->val_handle;
+        } else if (piano.value && chr->def_handle > piano.value && chr->def_handle <= piano.end) {
+            // Stop before the next characteristic, never enable an unrelated CCCD.
+            piano.end = chr->def_handle - 1;
+        }
+    } else if (error->status == BLE_HS_EDONE && piano.value && piano.value < piano.end) {
+        // NimBLE starts searching immediately AFTER the supplied value handle.
+        int rc = ble_gattc_disc_all_dscs(conn, piano.value, piano.end, descriptor_found, NULL);
+        if (rc) {
+            disconnect_bad_peer("Discover descriptors", rc);
+        }
+    } else {
+        disconnect_bad_peer("MIDI I/O characteristic discovery", error->status);
+    }
+    return 0;
+}
+
+static void discover_characteristics(void)
+{
+    reason = "无法订阅 MIDI 消息";
+    int rc = ble_gattc_disc_all_chrs(piano.conn, piano.start, piano.end,
+                                     characteristic_found, NULL);
+    if (rc) {
+        disconnect_bad_peer("Discover characteristics", rc);
+    }
+}
+
+static int service_found(uint16_t conn, const struct ble_gatt_error *error,
+                         const struct ble_gatt_svc *svc, void *arg)
+{
+    if (state != DISCOVERING || conn != piano.conn) {
+        return 0;
+    }
+    if (error->status == 0) {
+        if (ble_uuid_cmp(&svc->uuid.u, &midi_service.u) == 0) {
+            piano.start = svc->start_handle;
+            piano.end = svc->end_handle;
+        }
+        return 0;
+    }
+    if (error->status == BLE_HS_EDONE && !piano.start) {
+        reason = "此设备没有 MIDI 服务";
+        stop_connection(false);
+        return 0;
+    }
+    if (error->status != BLE_HS_EDONE) {
+        disconnect_bad_peer("BLE MIDI service discovery", error->status);
+        return 0;
+    }
+
+    struct ble_gap_conn_desc desc;
+    int rc = ble_gap_conn_find(conn, &desc);
+    if (rc) {
+        disconnect_bad_peer("Connection lookup", rc);
+    } else if (desc.sec_state.encrypted) {
+        discover_characteristics();
+    } else {
+        reason = "蓝牙配对失败";
+        piano.waiting_for_security = true;
+        rc = ble_gap_security_initiate(conn);
+        if (rc && rc != BLE_HS_EALREADY) {
+            disconnect_bad_peer("Start encryption", rc);
+        }
+    }
+    return 0;
+}
+
+static int gap_event(struct ble_gap_event *event, void *arg)
+{
+    switch (event->type) {
+    case BLE_GAP_EVENT_DISC:
+        observe(&event->disc);
+        break;
+    case BLE_GAP_EVENT_DISC_COMPLETE:
+        if (state == SCANNING) {
+            scan_complete();
+        }
+        break;
+    case BLE_GAP_EVENT_CONNECT: {
+        if (event->connect.status) {
+            if (state != SWITCHING) {
+                ESP_LOGW(TAG, "Connect failed: %d", event->connect.status);
+            }
+            disconnected();
+            break;
+        }
+        clear_peer();
+        piano.conn = event->connect.conn_handle;
+        if (state == SWITCHING) {
+            stop_connection(true);
+            break;
+        }
+        state = DISCOVERING;
+        int rc = ble_gattc_disc_all_svcs(piano.conn, service_found, NULL);
+        if (rc) {
+            disconnect_bad_peer("Discover services", rc);
+        }
+        break;
+    }
+    case BLE_GAP_EVENT_ENC_CHANGE:
+        if (state == DISCOVERING && event->enc_change.conn_handle == piano.conn &&
+            piano.waiting_for_security) {
+            piano.waiting_for_security = false;
+            struct ble_gap_conn_desc desc;
+            if (event->enc_change.status || ble_gap_conn_find(piano.conn, &desc) ||
+                !desc.sec_state.encrypted) {
+                disconnect_bad_peer("Pairing/encryption", event->enc_change.status);
+            } else {
+                discover_characteristics();
+            }
+        }
+        break;
+    case BLE_GAP_EVENT_NOTIFY_RX:
+        if (state == READY && event->notify_rx.conn_handle == piano.conn &&
+            event->notify_rx.attr_handle == piano.value) {
+            enqueue_packet(event->notify_rx.om);
+        }
+        break;
+    case BLE_GAP_EVENT_DISCONNECT:
+        if (event->disconnect.conn.conn_handle == piano.conn) {
+            disconnected();
+        }
+        break;
+    case BLE_GAP_EVENT_REPEAT_PAIRING:
+        ESP_LOGW(TAG, "Peer requested pairing again. Check existing bonds.");
+        return BLE_GAP_REPEAT_PAIRING_IGNORE;
+    default:
+        break;
+    }
+    return 0;
+}
+
+static void on_sync(void)
+{
+    int rc = ble_hs_util_ensure_addr(0);
+    if (!rc) {
+        rc = ble_hs_id_infer_auto(0, &own_addr_type);
+    }
+    if (rc) {
+        ESP_LOGE(TAG, "No local BLE address: %d", rc);
+        return;
+    }
+    start_scan(false);
+    poll_input(NULL);
+}
+
+static void on_reset(int reason)
+{
+    ESP_LOGW(TAG, "Bluetooth host reset: %d", reason);
+    ble_npl_callout_stop(&input_timer);
+    clear_peer();
+}
+
+static void host_task(void *arg)
+{
+    nimble_port_run();
+    nimble_port_freertos_deinit();
+}
+
+void app_main(void)
+{
+    ESP_ERROR_CHECK(board_power_on());
+    ESP_ERROR_CHECK(nvs_flash_init());
+    packets = xQueueCreate(24, sizeof(notification_t));
+    views = xQueueCreate(1, sizeof(panel_view_t));
+    inputs = xQueueCreate(6, sizeof(panel_input_t));
+    if (!packets || !views || !inputs ||
+        xTaskCreate(midi_task, "midi", 4096, NULL, 4, NULL) != pdPASS ||
+        xTaskCreate(display_task, "epaper", 6144, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Unable to allocate queues or tasks");
+        return;
+    }
+    ESP_ERROR_CHECK(nimble_port_init());
+    ble_hs_cfg.sync_cb = on_sync;
+    ble_hs_cfg.reset_cb = on_reset;
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_store_config_init();
+    ESP_ERROR_CHECK(ble_npl_callout_init(&input_timer, nimble_port_get_dflt_eventq(), poll_input, NULL));
+    nimble_port_freertos_init(host_task);
+}

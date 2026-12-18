@@ -1,0 +1,13 @@
+menu "PianoPractice BLE MIDI"
+    config PIANO_SERIAL_DEBUG
+        bool "Log MIDI events for development"
+        default n
+        help
+            All interaction is on the touchscreen. Enable only to trace MIDI
+            events over USB Serial/JTAG or UART0 while debugging.
+
+    config PIANO_DUMP_RAW
+        bool "Also print raw BLE MIDI notifications in hex"
+        depends on PIANO_SERIAL_DEBUG
+        default n
+endmenu
