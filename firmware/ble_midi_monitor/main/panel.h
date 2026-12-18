@@ -1,0 +1,36 @@
+#pragma once
+#include "device_picker.h"
+
+enum { PANEL_WIDTH = 200, PANEL_HEIGHT = 200, PANEL_BYTES = 5000, ROWS = 2 };
+typedef enum {
+    VIEW_SCAN, VIEW_REJOIN, VIEW_LIST, VIEW_CONNECT, VIEW_READY, VIEW_ERROR,
+    VIEW_CLOSING, VIEW_TOUCH_ERROR
+} view_kind_t;
+
+typedef struct {
+    uint32_t generation;
+    view_kind_t kind;
+    device_t row[ROWS];
+    unsigned page, total, visible;
+    bool all;
+    int first_note;         // -1 until the first positive Note On
+    const char *reason;     // Only static strings cross the task boundary.
+} panel_view_t;
+
+enum { ACT_NONE = 0, ACT_SCAN = -1, ACT_FILTER = -2, ACT_NEXT = -3,
+       ACT_BACK = -4, ACT_NOTE = -5 };
+typedef struct {
+    uint32_t generation;
+    int action;             // positive = one-based index in the frozen scan list
+    uint8_t note;
+} panel_input_t;
+
+typedef struct {
+    uint32_t generation;
+    unsigned releases;
+} touch_gate_t;
+
+void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES]);
+int panel_tap(const panel_view_t *v, unsigned x, unsigned y);
+int panel_contact(touch_gate_t *gate, const panel_view_t *view,
+                  int contact, unsigned x, unsigned y);

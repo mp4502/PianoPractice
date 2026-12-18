@@ -1,0 +1,12 @@
+#pragma once
+
+#include "panel.h"
+#include "esp_err.h"
+
+esp_err_t board_power_on(void);
+void board_poll_power(void);
+esp_err_t board_touch_init(void);
+// Returns 1 for a single contact, 0 for a release, -1 for invalid input.
+int board_touch_read(unsigned *x, unsigned *y);
+esp_err_t board_display_init(void);
+esp_err_t board_present(const uint8_t frame[PANEL_BYTES]);
