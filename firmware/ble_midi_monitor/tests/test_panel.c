@@ -175,6 +175,41 @@ static void test_staff(void)
     }
 }
 
+static void test_catalog(void)
+{
+    panel_view_t v = {.kind = VIEW_LIST};
+    assert(panel_tap(&v, 160, 18) == ACT_CATALOG);
+    v.kind = VIEW_READY;
+    assert(panel_tap(&v, 82, 175) == ACT_CATALOG);
+    v.kind = VIEW_READING;
+    assert(panel_tap(&v, 50, 70) == ACT_NONE && panel_tap(&v, 110, 175) == ACT_BACK);
+    check_frame(&v);
+    v.kind = VIEW_CATALOG;
+    v.visible = 3;
+    v.scores[0] = (card_score_t){"晨光练习曲 单手版", 80, 4, 16};
+    v.scores[1] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
+    check_frame(&v);
+    assert(panel_tap(&v, 120, 78) == ACT_NONE && panel_tap(&v, 170, 175) == ACT_NEXT);
+    v.page = 1;
+    v.scores[0] = (card_score_t){"五指练习", 60, 2, 8};
+    check_frame(&v);
+    v.page = 0;
+    v.skipped = 1;
+    v.visible = 1;
+    check_frame(&v);
+    assert(panel_tap(&v, 180, 177) == ACT_CATALOG);
+    v.truncated = true;
+    v.visible = 32;
+    v.scores[0] = (card_score_t){"A very long piece title that must be shortened", 300, 1500, 12345};
+    check_frame(&v);
+    v = (panel_view_t){.kind = VIEW_CATALOG};
+    for (int status = CATALOG_NO_CARD; status <= CATALOG_IO_ERROR; ++status) {
+        v.catalog_status = status;
+        assert(panel_tap(&v, 152, 167) == ACT_CATALOG && panel_tap(&v, 46, 167) == ACT_BACK);
+        check_frame(&v);
+    }
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
@@ -182,6 +217,7 @@ int main(int argc, char **argv)
     test_screens();
     test_practice();
     test_staff();
+    test_catalog();
     if (!preview) {
         puts("Panel tests passed");
     }

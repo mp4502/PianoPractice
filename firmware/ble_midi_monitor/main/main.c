@@ -16,6 +16,7 @@
 #include "host/util/util.h"
 #include "ble_midi.h"
 #include "board.h"
+#include "sd_card.h"
 #include "live_refresh.h"
 
 extern void ble_store_config_init(void);
@@ -55,6 +56,7 @@ typedef struct {
 } note_update_t;
 
 static QueueHandle_t packets, views, inputs, displayed, updates;
+static QueueHandle_t card_requests, card_results;
 static struct ble_npl_callout input_timer;
 static device_picker_t picker;
 static device_t selected;
@@ -80,6 +82,32 @@ static live_snapshot_t latest;
 static live_refresh_t refresh;
 static bool auto_open;
 static const char *reason;
+static unsigned catalog_page;
+// Readable by the host only on VIEW_CATALOG. The host leaves that page
+// before handing ownership to the card task. Only the generation crosses queues.
+static catalog_t library;
+
+static void card_task(void *arg)
+{
+    uint32_t request;
+    for (;;) {
+        if (xQueueReceive(card_requests, &request, portMAX_DELAY) != pdTRUE) continue;
+        esp_err_t rc = sd_card_mount();
+        if (rc == ESP_OK) {
+            catalog_scan(SD_MOUNT_PATH "/scores", &library);
+            rc = sd_card_unmount();
+            if (rc != ESP_OK) {
+                memset(&library, 0, sizeof(library));
+                library.status = CATALOG_IO_ERROR;
+            }
+        } else {
+            memset(&library, 0, sizeof(library));
+            library.status = CATALOG_NO_CARD;
+        }
+        if (rc != ESP_OK) ESP_LOGW(TAG, "SD card: %s", esp_err_to_name(rc));
+        xQueueOverwrite(card_results, &request);
+    }
+}
 
 static void send_view(void)
 {
@@ -88,7 +116,17 @@ static void send_view(void)
         .visible = picker.visible, .total = picker.count, .reason = reason,
         .live = latest, .auto_open = auto_open,
     };
-    if (current_view == VIEW_LIST) {
+    if (current_view == VIEW_CATALOG) {
+        view.page = catalog_page;
+        view.visible = library.count;
+        view.catalog_status = library.status;
+        view.skipped = library.skipped;
+        view.truncated = library.truncated;
+        for (unsigned row = 0; row < ROWS; ++row) {
+            unsigned i = catalog_page * ROWS + row;
+            if (i < library.count) view.scores[row] = library.entries[i].score;
+        }
+    } else if (current_view == VIEW_LIST) {
         for (unsigned row = 0; row < ROWS; ++row) {
             const device_t *d = picker_select(&picker, page * ROWS + row + 1);
             if (d) view.row[row] = *d;
@@ -353,7 +391,21 @@ static void handle_input(const panel_input_t *in)
         return;
     }
     int cmd = in->action;
-    if (cmd == ACT_PRACTICE && state == READY && current_view == VIEW_READY) {
+    if (cmd == ACT_CATALOG && (current_view == VIEW_LIST || current_view == VIEW_READY ||
+                               current_view == VIEW_CATALOG)) {
+        catalog_page = 0;
+        present(VIEW_READING);
+        xQueueOverwrite(card_requests, &generation);
+    } else if (current_view == VIEW_CATALOG || current_view == VIEW_READING) {
+        if (cmd == ACT_BACK) {
+            // A note played while browsing must not immediately reopen practice.
+            if (state == READY && latest.count) auto_open = false;
+            present(state == READY ? VIEW_READY : VIEW_LIST);
+        } else if (current_view == VIEW_CATALOG && cmd == ACT_NEXT && library.count > ROWS) {
+            catalog_page = (catalog_page + 1) % ((library.count + ROWS - 1) / ROWS);
+            present(VIEW_CATALOG);
+        }
+    } else if (cmd == ACT_PRACTICE && state == READY && current_view == VIEW_READY) {
         auto_open = false;
         present(VIEW_STAFF);
     } else if (cmd == ACT_PLAIN && state == READY) {
@@ -405,12 +457,18 @@ static void poll_input(struct ble_npl_event *event)
     while (xQueueReceive(inputs, &in, 0) == pdTRUE) {
         handle_input(&in);
     }
+    uint32_t completed;
+    if (xQueueReceive(card_results, &completed, 0) == pdTRUE &&
+        current_view == VIEW_READING && completed == generation) {
+        present(VIEW_CATALOG);
+    }
     note_update_t update;
     if (xQueueReceive(updates, &update, 0) == pdTRUE &&
         state == READY && update.connection == connection) {
         latest = update.group;
     }
-    if (state == READY && (current_view != VIEW_READY || (auto_open && latest.count))) {
+    if (state == READY && (current_view == VIEW_STAFF || current_view == VIEW_PLAIN ||
+                           (current_view == VIEW_READY && auto_open && latest.count))) {
         live_snapshot_t visible = visible_notes();
         if (live_refresh_due(&refresh, &visible, esp_timer_get_time() / 1000)) {
             if (current_view == VIEW_READY) {
@@ -646,7 +704,10 @@ void app_main(void)
     inputs = xQueueCreate(6, sizeof(panel_input_t));
     displayed = xQueueCreate(1, sizeof(panel_view_t));
     updates = xQueueCreate(1, sizeof(note_update_t));
-    if (!packets || !views || !inputs || !displayed || !updates ||
+    card_requests = xQueueCreate(1, sizeof(uint32_t));
+    card_results = xQueueCreate(1, sizeof(uint32_t));
+    if (!packets || !views || !inputs || !displayed || !updates || !card_requests || !card_results ||
+        xTaskCreate(card_task, "sd_card", 8192, NULL, 2, NULL) != pdPASS ||
         xTaskCreate(touch_task, "touch", 4096, NULL, 3, NULL) != pdPASS ||
         xTaskCreate(midi_task, "midi", 4096, NULL, 4, NULL) != pdPASS ||
         xTaskCreate(display_task, "epaper", 6144, NULL, 3, NULL) != pdPASS) {

@@ -10,9 +10,10 @@ build_test() {
         "tests/test_$name.c" -o "$tmp/test"
     "$tmp/test"
 }
-for module in ble_midi device_picker live_notes live_refresh
+for module in ble_midi device_picker live_notes live_refresh card_score catalog
 do
     build_test "$module" "main/$module.c"
 done
 build_test panel main/panel.c main/staff.c
 build_test live_flow main/ble_midi.c main/live_notes.c main/live_refresh.c main/staff.c main/panel.c
+build_test sd_flow main/card_score.c main/catalog.c main/panel.c main/staff.c

@@ -1,0 +1,240 @@
+// Streaming reader for the narrow v1 JSON schema produced by InkScore.exportCard.
+// A fixed input window and a fixed call depth keep memory independent of song length.
+#include "card_score.h"
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    FILE *file;
+    unsigned char bytes[1024];
+    size_t pos, len, total;
+    int ch;
+    bool failed;
+} reader_t;
+
+static void advance(reader_t *r)
+{
+    if (r->pos == r->len) {
+        r->pos = 0;
+        r->len = fread(r->bytes, 1, sizeof(r->bytes), r->file);
+        r->total += r->len;
+        if (!r->len || r->total > CARD_SCORE_MAX_BYTES) {
+            r->failed = r->len != 0 || ferror(r->file);
+            r->ch = EOF;
+            return;
+        }
+    }
+    r->ch = r->bytes[r->pos++];
+}
+
+static int peek(reader_t *r)
+{
+    while (r->ch == ' ' || r->ch == '\n' || r->ch == '\t' || r->ch == '\r') advance(r);
+    return r->ch;
+}
+
+static bool take(reader_t *r, int token)
+{
+    if (peek(r) != token) return false;
+    advance(r);
+    return true;
+}
+
+// The exporter writes literal UTF-8. Reject truncated, overlong and surrogate sequences.
+static bool printable_utf8(const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+    bool nonblank = false;
+    while (*p) {
+        unsigned c = *p++;
+        if (c < 32 || c == 127) return false;
+        if (c != ' ') nonblank = true;
+        if (c < 128) continue;
+        if (c < 0xc2 || c > 0xf4 || (c == 0xe0 && *p < 0xa0) ||
+            (c == 0xed && *p >= 0xa0) || (c == 0xf0 && *p < 0x90) ||
+            (c == 0xf4 && *p >= 0x90)) return false;
+        int more = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        while (more--) {
+            if ((*p++ & 0xc0) != 0x80) return false;
+        }
+    }
+    return nonblank;
+}
+
+static bool read_text(reader_t *r, char *out, size_t capacity)
+{
+    if (!take(r, '"')) return false;
+    size_t n = 0;
+    while (r->ch != '"') {
+        if (r->ch < 32 || n + 1 >= capacity) return false;
+        if (r->ch == '\\') {
+            advance(r);
+            if (r->ch != '\\' && r->ch != '"' && r->ch != '/') return false;
+        }
+        out[n++] = (char)r->ch;
+        advance(r);
+    }
+    advance(r);
+    out[n] = 0;
+    return printable_utf8(out);
+}
+
+// Keys may be reordered. Reject missing, duplicate or unknown fields in v1.
+static int field(reader_t *r, const char *const *keys, unsigned *seen)
+{
+    char key[16];
+    if (!read_text(r, key, sizeof(key)) || !take(r, ':')) return -1;
+    for (int i = 0; keys[i]; ++i) {
+        if (!strcmp(keys[i], key) && !(*seen & (1u << i))) {
+            *seen |= 1u << i;
+            return i;
+        }
+    }
+    return -1;
+}
+
+static bool digit(int ch)
+{
+    return ch >= '0' && ch <= '9';
+}
+
+static int integer(reader_t *r, int min, int max)
+{
+    if (!digit(peek(r))) return -1;
+    int n = 0;
+    do {
+        n = n * 10 + r->ch - '0';
+        if (n > max) return -1;
+        advance(r);
+    } while (n && digit(r->ch));
+    return n < min ? -1 : n;
+}
+
+static bool next_beat(reader_t *r, double *previous)
+{
+    // The exported beat is a positive decimal, relative to this measure.
+    char text[32];
+    size_t n = 0;
+    if (!digit(peek(r)) || r->ch == '0') return false;
+    while (digit(r->ch) && n < sizeof(text) - 1) {
+        text[n++] = (char)r->ch;
+        advance(r);
+    }
+    if (r->ch == '.' && n < sizeof(text) - 1) {
+        text[n++] = '.';
+        advance(r);
+        if (!digit(r->ch)) return false;
+        while (digit(r->ch) && n < sizeof(text) - 1) {
+            text[n++] = (char)r->ch;
+            advance(r);
+        }
+    }
+    text[n] = 0;
+    double beat = strtod(text, NULL);
+    if (beat <= *previous) return false;
+    *previous = beat;
+    return true;
+}
+
+static int pitches(reader_t *r)
+{
+    if (!take(r, '[')) return -1;
+    if (take(r, ']')) return 0;
+    int count = 0;
+    do {
+        if (++count > 5 || integer(r, 21, 108) < 0) return -1;
+    } while (take(r, ','));
+    return take(r, ']') ? count : -1;
+}
+
+static bool events(reader_t *r, card_score_t *out)
+{
+    static const char *const keys[] = {"beat", "right", "left", NULL};
+    if (!take(r, '[')) return false;
+    if (take(r, ']')) return true; // a measure of rests
+    double previous = 0;
+    unsigned count = 0;
+    do {
+        if (++count > 256 || !take(r, '{')) return false;
+        unsigned seen = 0;
+        int notes = 0;
+        do {
+            int k = field(r, keys, &seen);
+            if (k < 0) return false;
+            if (k == 0) {
+                if (!next_beat(r, &previous)) return false;
+            } else {
+                int n = pitches(r);
+                if (n < 0) return false;
+                notes += n;
+            }
+        } while (take(r, ','));
+        if (seen != 7 || !notes || !take(r, '}')) return false;
+        ++out->groups;
+    } while (take(r, ','));
+    return take(r, ']');
+}
+
+static bool measures(reader_t *r, card_score_t *out)
+{
+    static const char *const keys[] = {"number", "time", "events", NULL};
+    if (!take(r, '[')) return false;
+    do {
+        if (++out->measures > 1500 || !take(r, '{')) return false;
+        unsigned seen = 0;
+        do {
+            switch (field(r, keys, &seen)) {
+            case 0:
+                if (integer(r, 1, 1500) != out->measures) return false;
+                break;
+            case 1: {
+                if (!take(r, '[') || integer(r, 1, 32) < 0 || !take(r, ',')) return false;
+                int den = integer(r, 1, 32);
+                if (den < 0 || (den & (den - 1)) || !take(r, ']')) return false;
+                break;
+            }
+            case 2:
+                if (!events(r, out)) return false;
+                break;
+            default:
+                return false;
+            }
+        } while (take(r, ','));
+        if (seen != 7 || !take(r, '}')) return false;
+    } while (take(r, ','));
+    return take(r, ']') && out->groups;
+}
+
+bool card_score_read(FILE *file, card_score_t *out)
+{
+    static const char *const keys[] = {"version", "title", "bpm", "measures", NULL};
+    reader_t r = {.file = file};
+    card_score_t score = {0};
+    unsigned seen = 0;
+    advance(&r);
+    if (!take(&r, '{')) return false;
+    do {
+        switch (field(&r, keys, &seen)) {
+        case 0:
+            if (integer(&r, 1, 1) != 1) return false;
+            break;
+        case 1:
+            if (!read_text(&r, score.title, sizeof(score.title))) return false;
+            break;
+        case 2: {
+            int bpm = integer(&r, 20, 300);
+            if (bpm < 0) return false;
+            score.bpm = bpm;
+            break;
+        }
+        case 3:
+            if (!measures(&r, &score)) return false;
+            break;
+        default:
+            return false;
+        }
+    } while (take(&r, ','));
+    if (seen != 15 || !take(&r, '}') || peek(&r) != EOF || r.failed) return false;
+    *out = score;
+    return true;
+}

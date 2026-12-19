@@ -232,9 +232,9 @@ static unsigned buttons(const panel_view_t *v)
 static void device_list(const panel_view_t *v)
 {
     unsigned pages = page_count(v);
-    char counter[18];
-    snprintf(counter, sizeof(counter), "%u / %u", v->page + 1, pages);
-    header(v->all ? "全部设备" : "选择乐器", pages > 1 ? counter : NULL);
+    char counter[32];
+    snprintf(counter, sizeof(counter), "%s %u/%u", v->all ? "全部" : "选琴", v->page + 1, pages);
+    header(pages > 1 ? counter : (v->all ? "全部设备" : "选择乐器"), "曲库");
     if (!v->visible) {
         keyboard(53);
         title(108, "未找到乐器");
@@ -260,6 +260,70 @@ static void device_list(const panel_view_t *v)
         button(step * (n - 1), PANEL_WIDTH - step * (n - 1),
                v->page + 1 == pages ? "首页" : "下页", true);
     }
+}
+
+static void card_icon(int x, int y)
+{
+    // The clipped corner identifies a microSD card.
+    rounded(x, y, 20, 24, 3, true);
+    for (int j = 0; j < 7; ++j) box(x, y + j, 7 - j, 1, false);
+    for (int i = 0; i < 3; ++i) box(x + 8 + 4*i, y + 3, 2, 6, false);
+    box(x + 3, y + 14, 14, 6, false);
+}
+
+static void catalog_screen(const panel_view_t *v)
+{
+    card_icon(6, 6);
+    label(32, 18, 75, "SD 曲库", false, false, true);
+    box(0, TOP - 2, 200, 2, true);
+    if (v->kind == VIEW_READING) {
+        title(84, "正在读取曲谱");
+        note(116, "请勿拔卡");
+        button(0, 200, "返回", false);
+        return;
+    }
+    if (v->catalog_status != CATALOG_OK) {
+        const char *issue = "读卡失败", *hint = "请检查卡后重读";
+        switch (v->catalog_status) {
+        case CATALOG_NO_CARD: issue = "未能打开 SD 卡"; hint = "请检查插卡和 FAT32"; break;
+        case CATALOG_NO_FOLDER: issue = "未找到曲库"; hint = "请在卡上创建 /scores"; break;
+        case CATALOG_EMPTY: issue = "曲库为空"; hint = "请放入导出的 JSON 曲谱"; break;
+        case CATALOG_INVALID: issue = "没有可读曲谱"; hint = "请从网页重新导出"; break;
+        default: break;
+        }
+        title(76, issue);
+        note(111, hint);
+        button(0, 100, "返回", false);
+        button(100, 100, "重读", true);
+        return;
+    }
+    char info[64];
+    if (v->truncated) snprintf(info, sizeof(info), "仅列 %u 首", v->visible);
+    else if (v->skipped) snprintf(info, sizeof(info), "跳过 %u 份", v->skipped);
+    else snprintf(info, sizeof(info), "共 %u 首", v->visible);
+    label(108, 18, 88, info, true, true, true);
+    for (unsigned i = 0; i < ROWS; ++i) {
+        unsigned index = v->page * ROWS + i;
+        int y = TOP + ROW_HEIGHT*i;
+        if (i) box(8, y, 184, 1, true);
+        if (index >= v->visible) {
+            note(y+27, "已到曲库末尾");
+            break;
+        }
+        const card_score_t *score = &v->scores[i];
+        rounded(6, y+9, 26, 24, 5, true);
+        snprintf(info, sizeof(info), "%02u", index+1);
+        label(6, y+21, 26, info, true, true, false);
+        label(39, y+17, 157, score->title, false, false, true);
+        snprintf(info, sizeof(info), score->groups > 999 ? "%u小节 %u组 %uBPM" : "%u 小节  %u 组  %u BPM",
+                 (unsigned)score->measures, (unsigned)score->groups, (unsigned)score->bpm);
+        label(6, y+41, 188, info, true, true, true);
+    }
+    unsigned pages = page_count(v);
+    int w = pages > 1 ? 66 : 100;
+    button(0, w, "返回", false);
+    button(w, w, "重读", pages == 1);
+    if (pages > 1) button(2*w, 200-2*w, v->page+1 == pages ? "首页" : "下页", true);
 }
 
 static void live_screen(const panel_view_t *v)
@@ -314,6 +378,10 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
     memset(frame, 0xff, PANEL_BYTES);
     const device_t *d = &v->row[0];
     switch (v->kind) {
+    case VIEW_CATALOG:
+    case VIEW_READING:
+        catalog_screen(v);
+        break;
     case VIEW_LIST:
         device_list(v);
         break;
@@ -341,8 +409,9 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
         keyboard(50);
         title(103, name_of(d));
         note(132, v->auto_open ? "弹琴自动显示音符" : "轻触下方继续练习");
-        button(0, 100, "换琴", false);
-        button(100, 100, "自由练习", true);
+        button(0, 56, "换琴", false);
+        button(56, 56, "曲库", false);
+        button(112, 88, "自由练习", true);
         break;
     case VIEW_ERROR:
         header("未能连接", NULL);
@@ -374,6 +443,14 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         if (x < 64) return ACT_BACK;
         return x >= 138 ? ACT_PLAIN : ACT_NONE;
     }
+    if (v->kind == VIEW_READING) return y >= FOOT ? ACT_BACK : ACT_NONE;
+    if (v->kind == VIEW_CATALOG) {
+        if (y < FOOT) return ACT_NONE;
+        unsigned w = page_count(v) > 1 ? 66 : 100;
+        if (x < w) return ACT_BACK;
+        return x < 2*w ? ACT_CATALOG : ACT_NEXT;
+    }
+    if (v->kind == VIEW_LIST && y < TOP && x >= 132) return ACT_CATALOG;
     if (y < TOP) {
         return ACT_NONE;
     }
@@ -393,7 +470,9 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         if (v->kind == VIEW_ERROR) {
             return x < 100 ? ACT_SCAN : ACT_BACK;
         }
-        if (v->kind == VIEW_READY) return x < 100 ? ACT_SCAN : ACT_PRACTICE;
+        if (v->kind == VIEW_READY) {
+            return x < 56 ? ACT_SCAN : x < 112 ? ACT_CATALOG : ACT_PRACTICE;
+        }
         if (v->kind == VIEW_CONNECT || v->kind == VIEW_REJOIN) {
             return ACT_SCAN;
         }

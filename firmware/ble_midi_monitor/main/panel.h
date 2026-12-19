@@ -1,17 +1,25 @@
 #pragma once
+#include "catalog.h"
 #include "device_picker.h"
 #include "live_notes.h"
 
 enum { PANEL_WIDTH = 200, PANEL_HEIGHT = 200, PANEL_BYTES = 5000, ROWS = 2 };
 typedef enum {
     VIEW_SCAN, VIEW_REJOIN, VIEW_LIST, VIEW_CONNECT, VIEW_READY, VIEW_ERROR,
-    VIEW_CLOSING, VIEW_TOUCH_ERROR, VIEW_STAFF, VIEW_PLAIN
+    VIEW_CLOSING, VIEW_TOUCH_ERROR, VIEW_STAFF, VIEW_PLAIN,
+    VIEW_READING, VIEW_CATALOG
 } view_kind_t;
 
 typedef struct {
     uint32_t generation;
     view_kind_t kind;
-    device_t row[ROWS];
+    union {
+        device_t row[ROWS];
+        card_score_t scores[ROWS];
+    };
+    catalog_status_t catalog_status;
+    unsigned skipped;
+    bool truncated;
     unsigned page, total, visible;
     bool all;
     bool auto_open;
@@ -20,7 +28,7 @@ typedef struct {
 } panel_view_t;
 
 enum { ACT_NONE = 0, ACT_SCAN = -1, ACT_FILTER = -2, ACT_NEXT = -3,
-       ACT_BACK = -4, ACT_PRACTICE = -5, ACT_PLAIN = -6 };
+       ACT_BACK = -4, ACT_PRACTICE = -5, ACT_PLAIN = -6, ACT_CATALOG = -7 };
 typedef struct {
     uint32_t generation;
     int action;             // positive = one-based index in the frozen scan list
