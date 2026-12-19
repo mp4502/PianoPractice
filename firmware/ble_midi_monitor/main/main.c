@@ -16,6 +16,7 @@
 #include "host/util/util.h"
 #include "ble_midi.h"
 #include "board.h"
+#include "live_refresh.h"
 
 extern void ble_store_config_init(void);
 
@@ -40,13 +41,20 @@ static const struct ble_gap_conn_params midi_connection = {
 };
 
 typedef struct {
-    uint32_t generation;
-    int64_t rx_ms;
+    uint32_t connection, sequence;
     uint16_t len;
+#ifdef CONFIG_PIANO_SERIAL_DEBUG
+    int64_t rx_ms;
+#endif
     uint8_t data[BLE_ATT_ATTR_MAX_LEN];
 } notification_t;
 
-static QueueHandle_t packets, views, inputs;
+typedef struct {
+    uint32_t connection;
+    live_snapshot_t group;
+} note_update_t;
+
+static QueueHandle_t packets, views, inputs, displayed, updates;
 static struct ble_npl_callout input_timer;
 static device_picker_t picker;
 static device_t selected;
@@ -66,22 +74,24 @@ static struct {
 static unsigned page, instrument_count;
 static bool show_all;
 static uint32_t generation;
-static int first_note = -1;
+static view_kind_t current_view;
+static uint32_t connection;
+static live_snapshot_t latest;
+static live_refresh_t refresh;
+static bool auto_open;
 static const char *reason;
 
-static void present(view_kind_t kind)
+static void send_view(void)
 {
     panel_view_t view = {
-        .generation = ++generation, .kind = kind, .page = page, .all = show_all,
-        .visible = picker.visible, .total = picker.count, .first_note = first_note,
-        .reason = reason,
+        .generation = generation, .kind = current_view, .page = page, .all = show_all,
+        .visible = picker.visible, .total = picker.count, .reason = reason,
+        .live = latest, .auto_open = auto_open,
     };
-    if (kind == VIEW_LIST) {
+    if (current_view == VIEW_LIST) {
         for (unsigned row = 0; row < ROWS; ++row) {
             const device_t *d = picker_select(&picker, page * ROWS + row + 1);
-            if (d) {
-                view.row[row] = *d;
-            }
+            if (d) view.row[row] = *d;
         }
     } else {
         view.row[0] = selected;
@@ -89,35 +99,71 @@ static void present(view_kind_t kind)
     xQueueOverwrite(views, &view);
 }
 
+// Only changes that alter visible pixels should schedule a refresh.
+static live_snapshot_t visible_notes(void)
+{
+    live_snapshot_t visible = latest;
+    if (current_view == VIEW_PLAIN) {
+        visible.sustain = false;
+        visible.total = visible.count;
+    } else if (visible.total > visible.count) {
+        visible.sustain = false; // the total replaces the pedal label
+    }
+    return visible;
+}
+
+static void present(view_kind_t kind)
+{
+    // A layout change invalidates old taps. A new chord leaves hit targets intact.
+    ++generation;
+    current_view = kind;
+    if (kind == VIEW_STAFF || kind == VIEW_PLAIN || kind == VIEW_READY) {
+        live_snapshot_t visible = visible_notes();
+        live_refresh_reset(&refresh, &visible, esp_timer_get_time() / 1000);
+    }
+    send_view();
+}
+
 static void display_task(void *arg)
 {
     static DMA_ATTR uint8_t pixels[PANEL_BYTES];
+    panel_view_t view;
+    esp_err_t rc = board_display_init();
+    if (rc != ESP_OK) {
+        ESP_LOGE(TAG, "Display initialization: %s", esp_err_to_name(rc));
+        vTaskDelete(NULL);
+        return;
+    }
+    rc = board_touch_init();
+    bool touch_ok = rc == ESP_OK;
+    if (!touch_ok) ESP_LOGE(TAG, "Touch initialization: %s", esp_err_to_name(rc));
+    for (;;) {
+        if (xQueueReceive(views, &view, portMAX_DELAY) != pdTRUE) continue;
+        for (;;) {
+            if (!touch_ok) view.kind = VIEW_TOUCH_ERROR;
+            panel_render(&view, pixels);
+            rc = board_present(pixels);
+            if (rc == ESP_OK) break;
+            ESP_LOGE(TAG, "Display refresh: %s", esp_err_to_name(rc));
+            // Retry even a static menu. Prefer any newer view queued during backoff.
+            vTaskDelay(pdMS_TO_TICKS(1500));
+            xQueueReceive(views, &view, 0);
+        }
+        if (touch_ok) xQueueOverwrite(displayed, &view);
+    }
+}
+
+// Keep polling the visible page even while the e-paper controller is busy.
+// Its generation will no longer match the host if navigation is in progress.
+static void touch_task(void *arg)
+{
     panel_view_t view = {0};
-    bool panel_ok = board_display_init() == ESP_OK;
-    bool touch_ok = board_touch_init() == ESP_OK;
-    bool visible = false;
     touch_gate_t gate = {0};
+    bool active = false;
     for (;;) {
         board_poll_power();
-        if (xQueueReceive(views, &view, pdMS_TO_TICKS(30)) == pdTRUE) {
-            if (!panel_ok) {
-                continue;
-            }
-            if (!touch_ok) {
-                view.kind = VIEW_TOUCH_ERROR;
-            }
-            panel_render(&view, pixels);
-            esp_err_t rc = board_present(pixels);
-            if (rc != ESP_OK) {
-                ESP_LOGE(TAG, "Display refresh: %s", esp_err_to_name(rc));
-                rc = board_present(pixels);
-            }
-            visible = (rc == ESP_OK);
-            continue; // Pick up a newer snapshot before reading another touch.
-        }
-        if (!touch_ok || !visible) {
-            continue;
-        }
+        if (xQueueReceive(displayed, &view, pdMS_TO_TICKS(30)) == pdTRUE) active = true;
+        if (!active) continue;
         unsigned x = 0, y = 0;
         int contact = board_touch_read(&x, &y);
         int action = panel_contact(&gate, &view, contact, x, y);
@@ -128,21 +174,16 @@ static void display_task(void *arg)
     }
 }
 
+// Owned exclusively by midi_task and its synchronous decoder callback.
+static live_notes_t notes;
+
 static void receive_event(const midi_event_t *event, void *context)
 {
-    const notification_t *packet = context;
-    static uint32_t reported;
-    if (packet->generation && reported != packet->generation &&
-        (event->status & 0xf0) == 0x90 && event->data2) {
-        const panel_input_t input = {.generation = packet->generation,
-                                     .action = ACT_NOTE, .note = event->data1};
-        if (xQueueSend(inputs, &input, 0) == pdTRUE) {
-            reported = packet->generation;
-        }
-    }
+    live_notes_apply(&notes, event);
 #ifdef CONFIG_PIANO_SERIAL_DEBUG
     char line[96];
     midi_format(line, sizeof(line), event);
+    const notification_t *packet = context;
     printf("rx=%" PRId64 " %s\n", packet->rx_ms, line);
 #endif
 }
@@ -150,25 +191,37 @@ static void receive_event(const midi_event_t *event, void *context)
 static void midi_task(void *arg)
 {
     notification_t packet;
+    uint32_t session = 0, last = 0;
     for (;;) {
-        if (xQueueReceive(packets, &packet, portMAX_DELAY) != pdTRUE) {
-            continue;
+        if (xQueueReceive(packets, &packet, portMAX_DELAY) != pdTRUE) continue;
+        // A new connection or a missing packet might otherwise leave stuck keys.
+        if (session != packet.connection || last + 1 != packet.sequence) {
+            live_notes_reset(&notes);
         }
+        last = packet.sequence;
+        session = packet.connection;
 #ifdef CONFIG_PIANO_DUMP_RAW
         ESP_LOG_BUFFER_HEX("BLE MIDI", packet.data, packet.len);
 #endif
         if (!ble_midi_decode(packet.data, packet.len, receive_event, &packet)) {
+            live_notes_reset(&notes); // A truncated release must not leave a key sounding.
             ESP_LOGW(TAG, "Malformed BLE MIDI notification (%u bytes)", packet.len);
         }
+        // Coalesce only after processing all channel events in the notification.
+        note_update_t update = {.connection = session, .group = live_notes_snapshot(&notes)};
+        xQueueOverwrite(updates, &update);
     }
 }
 
 static void enqueue_packet(struct os_mbuf *om)
 {
     // The mbuf chain belongs to NimBLE and expires on return from this callback.
+    static uint32_t sequence;
     notification_t packet = {
-        .generation = first_note < 0 ? generation : 0,
-        .rx_ms = esp_timer_get_time() / 1000, .len = OS_MBUF_PKTLEN(om),
+        .connection = connection, .sequence = ++sequence, .len = OS_MBUF_PKTLEN(om),
+#ifdef CONFIG_PIANO_SERIAL_DEBUG
+        .rx_ms = esp_timer_get_time() / 1000,
+#endif
     };
     if (packet.len > sizeof(packet.data) ||
         os_mbuf_copydata(om, 0, packet.len, packet.data) != 0) {
@@ -231,7 +284,6 @@ static void connect_device(const device_t *d)
 {
     selected = *d;
     reason = "请检查乐器蓝牙";
-    first_note = -1;
     ble_addr_t addr = {.type = d->id.type};
     memcpy(addr.val, d->id.bytes, sizeof(addr.val));
     state = CONNECTING;
@@ -301,8 +353,13 @@ static void handle_input(const panel_input_t *in)
         return;
     }
     int cmd = in->action;
-    if (cmd == ACT_NOTE && state == READY && first_note < 0) {
-        first_note = in->note;
+    if (cmd == ACT_PRACTICE && state == READY && current_view == VIEW_READY) {
+        auto_open = false;
+        present(VIEW_STAFF);
+    } else if (cmd == ACT_PLAIN && state == READY) {
+        present(current_view == VIEW_PLAIN ? VIEW_STAFF : VIEW_PLAIN);
+    } else if (cmd == ACT_BACK && state == READY) {
+        auto_open = false;
         present(VIEW_READY);
     } else if (cmd == ACT_SCAN) {
         if (state == SCANNING) {
@@ -348,6 +405,22 @@ static void poll_input(struct ble_npl_event *event)
     while (xQueueReceive(inputs, &in, 0) == pdTRUE) {
         handle_input(&in);
     }
+    note_update_t update;
+    if (xQueueReceive(updates, &update, 0) == pdTRUE &&
+        state == READY && update.connection == connection) {
+        latest = update.group;
+    }
+    if (state == READY && (current_view != VIEW_READY || (auto_open && latest.count))) {
+        live_snapshot_t visible = visible_notes();
+        if (live_refresh_due(&refresh, &visible, esp_timer_get_time() / 1000)) {
+            if (current_view == VIEW_READY) {
+                auto_open = false;
+                present(VIEW_STAFF);
+            } else {
+                send_view();
+            }
+        }
+    }
     int rc = ble_npl_callout_reset(&input_timer, ble_npl_time_ms_to_ticks32(40));
     if (rc) {
         ESP_LOGE(TAG, "Input timer failed: %d", rc);
@@ -364,6 +437,9 @@ static int subscribed(uint16_t conn, const struct ble_gatt_error *error,
         reason = "订阅失败，请重新连接";
         disconnect_bad_peer("CCCD write", error->status);
     } else {
+        ++connection;
+        latest = (live_snapshot_t){0};
+        auto_open = true;
         state = READY;
         present(VIEW_READY);
     }
@@ -568,7 +644,10 @@ void app_main(void)
     packets = xQueueCreate(24, sizeof(notification_t));
     views = xQueueCreate(1, sizeof(panel_view_t));
     inputs = xQueueCreate(6, sizeof(panel_input_t));
-    if (!packets || !views || !inputs ||
+    displayed = xQueueCreate(1, sizeof(panel_view_t));
+    updates = xQueueCreate(1, sizeof(note_update_t));
+    if (!packets || !views || !inputs || !displayed || !updates ||
+        xTaskCreate(touch_task, "touch", 4096, NULL, 3, NULL) != pdPASS ||
         xTaskCreate(midi_task, "midi", 4096, NULL, 4, NULL) != pdPASS ||
         xTaskCreate(display_task, "epaper", 6144, NULL, 3, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Unable to allocate queues or tasks");

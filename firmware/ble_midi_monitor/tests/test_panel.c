@@ -1,4 +1,5 @@
 #include "panel.h"
+#include "staff.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -45,7 +46,7 @@ static void check_frame(const panel_view_t *v)
 
 static void test_screens(void)
 {
-    panel_view_t v = {.kind = VIEW_SCAN, .first_note = -1};
+    panel_view_t v = {.kind = VIEW_SCAN, .auto_open = true};
     assert(panel_tap(&v, 18, 177) == ACT_NONE);
     check_frame(&v);
 
@@ -73,8 +74,12 @@ static void test_screens(void)
     check_frame(&v);
     v.kind = VIEW_READY;
     check_frame(&v);
-    v.first_note = 60;
     assert(panel_tap(&v, 60, 99) == ACT_NONE && panel_tap(&v, 50, 180) == ACT_SCAN);
+    assert(panel_tap(&v, 150, 180) == ACT_PRACTICE);
+    v.kind = VIEW_STAFF;
+    v.live = (live_snapshot_t){.notes = {60}, .total = 1, .count = 1};
+    assert(panel_tap(&v, 35, 15) == ACT_BACK && panel_tap(&v, 172, 15) == ACT_PLAIN);
+    assert(panel_tap(&v, 100, 15) == ACT_NONE && panel_tap(&v, 170, 100) == ACT_NONE);
     check_frame(&v);
     v.kind = VIEW_ERROR;
     v.reason = "此设备没有 MIDI 服务";
@@ -103,11 +108,80 @@ static void test_screens(void)
     check_frame(&v);
 }
 
+static void test_practice(void)
+{
+    panel_view_t v = {.kind = VIEW_STAFF};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {66}, .count = 1, .total = 1};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {48,60,64,67}, .count = 4, .total = 4};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {50,62,66,69}, .count = 4, .total = 4, .sustain = true};
+    check_frame(&v);
+    v.kind = VIEW_PLAIN;
+    assert(panel_tap(&v, 0, 0) == ACT_PLAIN && panel_tap(&v, 199, 199) == ACT_PLAIN);
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {48,60,64,67}, .count = 4, .total = 4};
+    check_frame(&v);
+    v.kind = VIEW_STAFF;
+    v.live = (live_snapshot_t){.notes = {21,108}, .count = 2, .total = 2};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {58,59,60,61,62,63,64,65}, .count = 8, .total = 8};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {37,39,42,46,61,63,66,70}, .count = 8, .total = 12};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {0,1,2,3,124,125,126,127}, .count = 8, .total = 128};
+    check_frame(&v);
+    v.live = (live_snapshot_t){.notes = {48,64}, .count = 2, .total = 2};
+    check_frame(&v);
+    v.kind = VIEW_PLAIN;
+    check_frame(&v);
+}
+
+static void test_staff(void)
+{
+    live_snapshot_t group = {.notes = {43,50,57,60,64,66,67,77}, .count = 8, .total = 8};
+    staff_layout_t s = staff_layout(&group, false);
+    assert(!s.pitch[2].treble && s.pitch[3].treble);
+    assert(s.pitch[0].y == s.bass_y + 4*s.gap);    // G2
+    assert(s.pitch[1].y == s.bass_y + 2*s.gap);    // D3
+    assert(s.pitch[2].y == s.bass_y);              // A3
+    assert(s.pitch[3].y == s.treble_y + 5*s.gap);  // C4, first ledger line below
+    assert(s.pitch[4].y == s.treble_y + 4*s.gap);  // E4
+    assert(s.pitch[5].sharp && s.pitch[5].y == s.treble_y + 7*s.gap/2);
+    assert(s.pitch[6].y == s.treble_y + 3*s.gap);  // G4
+    assert(s.pitch[7].y == s.treble_y);            // F5
+    char name[6];
+    pitch_name(name, 1);
+    assert(strcmp(name, "C#-1") == 0);
+    pitch_name(name, 60);
+    assert(strcmp(name, "C4") == 0);
+    pitch_name(name, 108);
+    assert(strcmp(name, "C8") == 0);
+
+    for (int plain = 0; plain < 2; ++plain) {
+        for (int key = 0; key < 128; ++key) {
+            group = (live_snapshot_t){.notes = {key}, .count = 1, .total = 1};
+            s = staff_layout(&group, plain);
+            assert(s.pitch[0].treble == (key >= 60));
+            assert(s.pitch[0].y >= (plain ? 2 : 31) && s.pitch[0].y <= (plain ? 197 : 162));
+            uint8_t pixels[PANEL_BYTES + 2];
+            memset(pixels, 0xff, sizeof(pixels));
+            staff_draw(pixels + 1, &group, plain);
+            int offset = s.pitch[0].y * PANEL_WIDTH + s.pitch[0].x;
+            assert(!(pixels[1 + offset / 8] & (0x80 >> (offset % 8))));
+            assert(pixels[0] == 0xff && pixels[PANEL_BYTES + 1] == 0xff);
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
     test_held_finger();
     test_screens();
+    test_practice();
+    test_staff();
     if (!preview) {
         puts("Panel tests passed");
     }

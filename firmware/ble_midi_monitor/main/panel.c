@@ -1,4 +1,5 @@
 #include "panel.h"
+#include "staff.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -261,6 +262,52 @@ static void device_list(const panel_view_t *v)
     }
 }
 
+static void live_screen(const panel_view_t *v)
+{
+    bool plain = v->kind == VIEW_PLAIN;
+    const live_snapshot_t *live = &v->live;
+    staff_draw(frame, live, plain);
+    if (plain) return;
+
+    stroke(14, 8, 7, 15, true);
+    stroke(7, 15, 14, 22, true);
+    label(20, 15, 40, "返回", true, false, true);
+    char count[20];
+    snprintf(count, sizeof(count), "共 %u 音", (unsigned)live->total);
+    const char *status = live->total > live->count ? count :
+                         live->sustain ? "延音踏板" : "自由练习";
+    label(55, 15, 90, status, false, true, true);
+    rounded(150, 3, 46, 24, 6, true);
+    label(150, 15, 46, "纯谱", true, true, false);
+
+    if (!live->count) {
+        note(183, "弹一个音试试");
+        return;
+    }
+    char names[8][6];
+    int width = 0;
+    bool small = live->count > 5;
+    for (unsigned i = 0; i < live->count; ++i) {
+        pitch_name(names[i], live->notes[i]);
+        if (i) width += glyph(' ', small)->width * 2;
+        for (const char *p = names[i]; *p; ++p) width += glyph(*p, small)->width;
+    }
+    // Balance long chords across two rows instead of orphaning a single pitch.
+    char line[2][64] = {{0}};
+    for (unsigned i = 0; i < live->count; ++i) {
+        unsigned row = width > 188 && i >= (live->count + 1u) / 2;
+        if (line[row][0]) strcat(line[row], "  ");
+        strcat(line[row], names[i]);
+    }
+    if (line[1][0]) {
+        note(171, line[0]);
+        note(189, line[1]);
+    } else {
+        rounded(6, 168, 188, 30, 7, true);
+        label(6, 183, 188, line[0], small, true, false);
+    }
+}
+
 void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
 {
     frame = pixels;
@@ -285,24 +332,18 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
         title(128, name_of(d));
         button(0, 200, v->kind == VIEW_REJOIN ? "重新选择" : "取消连接", false);
         break;
-    case VIEW_READY: {
+    case VIEW_STAFF:
+    case VIEW_PLAIN:
+        live_screen(v);
+        break;
+    case VIEW_READY:
         header("蓝牙 MIDI", "已连接");
         keyboard(50);
         title(103, name_of(d));
-        if (v->first_note < 0) {
-            note(132, "请弹一个音测试");
-        } else {
-            static const char *const pitches[] = {
-                "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"
-            };
-            char msg[44];
-            snprintf(msg, sizeof(msg), "已收到首音  %s%d", pitches[v->first_note % 12],
-                     v->first_note / 12 - 1);
-            note(132, msg);
-        }
-        button(0, 200, "切换设备", true);
+        note(132, v->auto_open ? "弹琴自动显示音符" : "轻触下方继续练习");
+        button(0, 100, "换琴", false);
+        button(100, 100, "自由练习", true);
         break;
-    }
     case VIEW_ERROR:
         header("未能连接", NULL);
         title(79, name_of(d));
@@ -324,7 +365,16 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
 
 int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
 {
-    if (x >= PANEL_WIDTH || y >= PANEL_HEIGHT || y < TOP) {
+    if (x >= PANEL_WIDTH || y >= PANEL_HEIGHT) {
+        return ACT_NONE;
+    }
+    if (v->kind == VIEW_PLAIN) return ACT_PLAIN;
+    if (v->kind == VIEW_STAFF) {
+        if (y >= 39) return ACT_NONE;
+        if (x < 64) return ACT_BACK;
+        return x >= 138 ? ACT_PLAIN : ACT_NONE;
+    }
+    if (y < TOP) {
         return ACT_NONE;
     }
     if (v->kind == VIEW_LIST) {
@@ -343,7 +393,8 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         if (v->kind == VIEW_ERROR) {
             return x < 100 ? ACT_SCAN : ACT_BACK;
         }
-        if (v->kind == VIEW_READY || v->kind == VIEW_CONNECT || v->kind == VIEW_REJOIN) {
+        if (v->kind == VIEW_READY) return x < 100 ? ACT_SCAN : ACT_PRACTICE;
+        if (v->kind == VIEW_CONNECT || v->kind == VIEW_REJOIN) {
             return ACT_SCAN;
         }
     }

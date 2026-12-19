@@ -2,10 +2,17 @@
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
-trap 'rm -f "$tmp/ble_midi" "$tmp/device_picker" "$tmp/panel"; rmdir "$tmp"' EXIT
-for module in ble_midi device_picker panel
+trap 'rm -f "$tmp/test"; rmdir "$tmp"' EXIT
+build_test() {
+    name=$1
+    shift
+    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "$@" \
+        "tests/test_$name.c" -o "$tmp/test"
+    "$tmp/test"
+}
+for module in ble_midi device_picker live_notes live_refresh
 do
-    "${CC:-cc}" -std=c11 -Wall -Wextra -Werror -Imain "main/$module.c" \
-        "tests/test_$module.c" -o "$tmp/$module"
-    "$tmp/$module"
+    build_test "$module" "main/$module.c"
 done
+build_test panel main/panel.c main/staff.c
+build_test live_flow main/ble_midi.c main/live_notes.c main/live_refresh.c main/staff.c main/panel.c
