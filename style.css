@@ -39,7 +39,9 @@ nav{gap:10px}
 nav button{font-size:13px}
 .port{display:flex;justify-content:flex-end;font-size:13px;margin-top:12px}
 .port select{max-width:60vw}
-.error{color:var(--warning);border:1px solid #ebc8ac;background:#fff5e9;padding:10px 15px;margin-top:12px;border-radius:10px;overflow-wrap:anywhere}
+.error,.exportInfo{padding:10px 15px;margin-top:12px;border-radius:10px;overflow-wrap:anywhere}
+.error{color:var(--warning);border:1px solid #ebc8ac;background:#fff5e9}
+.exportInfo{color:var(--green);background:var(--tint);font-size:14px}
 .heading{margin:26px 0 18px;gap:15px;flex-wrap:wrap}
 .song{gap:14px;min-width:0;flex:1 1 240px}
 h1{font-size:clamp(23px,2.7vw,29px);font-weight:680;letter-spacing:.03em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -214,8 +216,14 @@ h2{font-size:26px}
   .keys button.sharp{font-size:0}
   .keys button.wanted:before{bottom:34px;width:6px;height:6px}
 }
-@media (max-width:380px){
+@media (max-width:400px){
   nav button{padding:6px 5px}
+}
+@media (max-width:360px){
+  .brand svg{display:none}
+  nav button{padding-inline:3px}
+}
+@media (max-width:380px){
   .brand{letter-spacing:0}
   h1{font-size:18px;letter-spacing:0}
   .song{gap:4px}

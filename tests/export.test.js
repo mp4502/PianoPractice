@@ -1,0 +1,104 @@
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {demo,exportCard,cardFilename}=require('../score.js');
+const card=score=>JSON.parse(exportCard(score));
+
+test('both arrangements export as distinct v1 files with the original tempo and all measures',()=>{
+  for(const grand of [false,true]){
+    const score=demo(grand),snapshot=JSON.stringify(score);
+    const data=card(score), title='晨光练习曲 '+(grand?'双手版':'单手版');
+    assert.equal(data.title,title);
+    assert.equal(cardFilename(score),title+'.json');
+    assert.equal(data.version,1);
+    assert.equal(data.bpm,80);
+    assert.equal(exportCard(score),JSON.stringify(data));
+    assert.deepEqual(data.measures.map(m=>m.number),[1,2,3,4]);
+    assert.deepEqual(data.measures.flatMap(m=>m.events.map(e=>e.right[0])),score.events.map(e=>e.pitches[0].n));
+    assert.deepEqual(data.measures[0].events[0],{beat:1,right:[60],left:grand?[48]:[]});
+    assert.deepEqual(data.measures[0].events[1],{beat:2,right:[62],left:[]});
+    assert.equal(JSON.stringify(score),snapshot);
+  }
+});
+
+test('split measures, rests, fractional beats and bass-only music retain their musical positions',()=>{
+  const bass={id:1,num:6,den:8,parts:[{sign:'F'}]};
+  const score={
+    title:'小步舞曲',tempo:72,
+    lines:[{...bass,id:0,num:3,den:4},bass,bass],
+    events:[
+      {line:1,bar:1,beat:1.5,pitches:[{staff:0,n:55},{staff:0,n:48}]},
+      {line:2,bar:1,beat:5,pitches:[{staff:0,n:61}]}
+    ]
+  };
+  assert.deepEqual(card(score),{
+    version:1,title:'小步舞曲',bpm:72,measures:[
+      {number:1,time:[3,4],events:[]},
+      {number:2,time:[6,8],events:[
+        {beat:1.5,right:[],left:[48,55]},
+        {beat:5,right:[],left:[61]}
+      ]}
+    ]
+  });
+});
+
+test('two staves retain their assignments across middle C and sort chords by pitch',()=>{
+  const score=demo(true);
+  score.events[0].pitches=[{staff:0,n:59},{staff:1,n:64},{staff:0,n:54},{staff:0,n:59}];
+  assert.deepEqual(card(score).measures[0].events[0],{beat:1,right:[54,59],left:[64]});
+});
+
+test('titles and FAT filenames fit their UTF-8 limits without partial characters or path separators',()=>{
+  const score=demo();
+  delete score.arrangement;
+  score.title=' ../乐谱:小星星?*|<>"/\\\n\t'+'🎵曲'.repeat(30);
+  const {title}=card(score),file=cardFilename(score);
+  assert.ok(Buffer.byteLength(title)<=96 && Buffer.byteLength(file)<=96);
+  assert.doesNotMatch(title,/[\x00-\x1f\x7f-\x9f\uFFFD]/);
+  assert.doesNotMatch(file,/^[. ]|[<>:"/\\|?*\uFFFD]/);
+  assert.match(file,/\.json$/);
+  assert.equal(Buffer.from(file).toString(),file);
+  assert.equal(Buffer.from(title).toString(),title);
+  score.title='\t\x00';
+  assert.equal(card(score).title,'练习曲');
+  score.title='CoN';
+  assert.equal(cardFilename(score),'_CoN.json');
+});
+
+test('invalid event groups, tempo, meter and beat order fail before download',()=>{
+  const score=demo();
+  assert.throws(()=>exportCard({...score,tempo:12}),/BPM/);
+  score.lines[0].den=3;
+  assert.throws(()=>exportCard(score),/拍号/);
+  score.lines[0].den=4;
+  const first=score.events[0];
+  first.beat=2;
+  assert.throws(()=>exportCard(score),/拍点/);
+  first.beat=1;
+  first.pitches=[{staff:0,n:109}];
+  assert.throws(()=>exportCard(score),/音高/);
+  first.pitches=[];
+  assert.throws(()=>exportCard(score),/和弦/);
+  first.pitches=Array.from({length:6},(_,i)=>({staff:0,n:60+i}));
+  assert.throws(()=>exportCard(score),/和弦/);
+});
+
+test('SD reader limits cap event count, measure count and encoded file size',()=>{
+  const score=demo();
+  const line=score.lines[0],event=score.events[0];
+  score.events=Array.from({length:257},(_,i)=>({...event,beat:1+i/16}));
+  assert.throws(()=>exportCard(score),/音组/);
+  score.lines=Array.from({length:1501},(_,id)=>({...line,id}));
+  assert.throws(()=>exportCard(score),/1500/);
+  score.lines.pop();
+  score.events=score.lines.flatMap(({id})=>Array.from({length:12},(_,i)=>
+    ({...event,bar:id,line:id,beat:1+i/4})));
+  assert.throws(()=>exportCard(score),/512 KiB/);
+});
+
+test('bundled single and grand card examples match the web exporter',()=>{
+  const fs=require('node:fs'),path=require('node:path');
+  for(const grand of [false,true]){
+    const file=path.join(__dirname,'../firmware/ble_midi_monitor/sdcard/scores',grand?'02.json':'01.json');
+    assert.equal(fs.readFileSync(file,'utf8').trim(),exportCard(demo(grand)));
+  }
+});

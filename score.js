@@ -1,6 +1,6 @@
 (function(root){
   'use strict';
-  const {sorted}=root.InkCompare;
+  const {sorted}=root.InkCompare||require('./compare.js');
   const chars='CDEFGAB', offsets=[0,2,4,5,7,9,11];
   const each=(el,n)=>Array.from(el?.children||[]).filter(x=>x.localName===n);
   const one=(el,n)=>each(el,n)[0];
@@ -184,6 +184,55 @@
     const src=bytes[0]===80&&bytes[1]===75?await extractScore(bytes):new TextDecoder().decode(bytes);
     return readXml(src,title);
   }
+  // The card reader limits titles and filenames by UTF-8 bytes, not JS code units.
+  const utf8=new TextEncoder();
+  function fitBytes(text,limit) {
+    let result='';
+    for(const ch of text){
+      limit-=utf8.encode(ch).length;
+      if(limit<0)break;
+      result+=ch;
+    }
+    return result.trimEnd();
+  }
+  function cardTitle(score) {
+    const name=score.title.replace(/[\x00-\x1f\x7f-\x9f]/g,' ').trim()||'练习曲';
+    return fitBytes(name+(score.arrangement?' '+score.arrangement:''),96);
+  }
+  function cardFilename(score) {
+    let name=cardTitle(score).replace(/[<>:"/\\|?*]/g,'_').replace(/^[. ]+/,'');
+    if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(name))name='_'+name;
+    return (fitBytes(name,91).replace(/[. ]+$/,'')||'练习曲')+'.json';
+  }
+  function exportCard(score) {
+    const bpm=score.tempo,measures=[];
+    if(!Number.isInteger(bpm)||bpm<20||bpm>300)throw Error('曲谱速度应为 20 到 300 BPM 的整数。');
+    // A dense measure may span several display lines. Keep even all-rest measures.
+    for(const {id,num,den} of score.lines){
+      if(measures[id])continue;
+      if(id!==measures.length || id>=1500)throw Error('请截取不超过 1500 小节的片段。');
+      if(!Number.isInteger(num)||num<1||num>32||![1,2,4,8,16,32].includes(den))
+        throw Error('第 '+(id+1)+' 小节的拍号不支持导出。');
+      measures.push({number:id+1,time:[num,den],events:[]});
+    }
+    if(!score.events.length)throw Error('乐谱里没有可弹奏的音。');
+    for(const {bar,line,beat,pitches} of score.events){
+      const {events}=measures[bar],{parts}=score.lines[line];
+      if(events.length>=256||!Number.isFinite(beat)||beat<1||(events.length&&beat<=events.at(-1).beat))
+        throw Error('第 '+(bar+1)+' 小节的音组过多或拍点无效。');
+      const bassOnly=parts.length===1&&parts[0].sign==='F';
+      const right=[],left=[];
+      for(const {staff,n} of pitches){
+        if(!Number.isInteger(n)||n<21||n>108)throw Error('第 '+(bar+1)+' 小节的音高超出钢琴范围。');
+        (bassOnly||staff===1?left:right).push(n);
+      }
+      if(!pitches.length||right.length>5||left.length>5)throw Error('第 '+(bar+1)+' 小节的和弦不支持导出。');
+      events.push({beat,right:sorted(right),left:sorted(left)});
+    }
+    const json=JSON.stringify({version:1,title:cardTitle(score),bpm,measures});
+    if(utf8.encode(json).length>512*1024)throw Error('曲谱超过 512 KiB，请将原谱分段后再导出。');
+    return json;
+  }
   function demo(grand=false){
     const bars=[[60,62,64,67],[69,67,64,60],[65,64,62,65],[64,62,60,60]].map((notes,id)=>({
       id,label:String(id+1),start:id*4,num:4,den:4,
@@ -193,8 +242,8 @@
       const bass=[[48,43],[45,48],[41,43],[43,48]][id];
       bar.parts.push({sign:'F',items:bass.map((n,j)=>({at:j*2,d:2,pitches:[pitchOf(n)]}))});
     });
-    return makeScore('晨光练习曲',bars,80);
+    return {...makeScore('晨光练习曲',bars,80),arrangement:grand?'双手版':'单手版'};
   }
-  root.InkScore={readXml,readFile,demo,pitchOf,written};
+  root.InkScore={readXml,readFile,demo,pitchOf,written,exportCard,cardFilename};
   if(typeof module!=='undefined' && module.exports)module.exports=root.InkScore;
 })(globalThis);

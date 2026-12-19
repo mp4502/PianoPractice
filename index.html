@@ -10,6 +10,7 @@
 <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <symbol id="score" viewBox="0 0 24 24"><path d="M12 6C9 4.2 5 4 2 5v14c3-1 7-.8 10 1 3-1.8 7-2 10-1V5c-3-1-7-.8-10 1Zm0 0v14M5.5 9h3m-3 4h3m7-4h3m-3 4h3"/></symbol>
   <symbol id="upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
+  <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></symbol>
   <symbol id="plug" viewBox="0 0 24 24"><path d="m14 8 5-5m-1 9 5-5M4 20l4-4m-2-6 8 8m-9-9 1 1-2 2a4 4 0 0 0 0 6l2 2a4 4 0 0 0 6 0l2-2 1 1M9 5l10 10m-9-9 1-1a3 3 0 0 1 4 0l4 4a3 3 0 0 1 0 4l-1 1"/></symbol>
   <symbol id="step" viewBox="0 0 24 24"><path d="M9 17V5l11-2v12M9 9l11-2"/><ellipse cx="6" cy="17" rx="3" ry="2.6"/><ellipse cx="17" cy="15" rx="3" ry="2.6"/></symbol>
   <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-15v18m4-14v10m4-12v14m4-9v4"/></symbol>
@@ -37,6 +38,7 @@
     <nav aria-label="乐谱和设备">
       <button data-id="openScore"><svg><use href="#score"/></svg>导入乐谱</button>
       <button data-id="openTake"><svg><use href="#upload"/></svg>导入演奏</button>
+      <button data-id="exportCard" title="下载全曲 JSON 文件，供 SD 卡使用"><svg><use href="#download"/></svg>导出曲谱</button>
       <button data-id="midi" class="connect" hidden><svg><use href="#plug"/></svg><span data-id="midiLabel">连接钢琴</span></button>
       <input data-id="scoreFile" type="file" accept=".musicxml,.xml,.mxl" hidden aria-label="选择 MusicXML 乐谱">
       <input data-id="takeFile" type="file" accept=".mid,.midi" hidden aria-label="选择演奏 MIDI">
@@ -44,6 +46,7 @@
   </header>
   <div data-id="live" class="port" hidden><label>MIDI 输入 <select data-id="inputPort" aria-label="MIDI 输入端口"></select></label></div>
   <div data-id="error" class="error" role="alert" hidden></div>
+  <div data-id="exportInfo" class="exportInfo" role="status" hidden></div>
   <section class="heading" aria-label="曲目">
     <div class="row song">
       <h1 data-id="title">晨光练习曲</h1>

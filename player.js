@@ -3,12 +3,12 @@
   const root=document.getElementById('ink-score');
   const el=Object.fromEntries(Array.from(root.querySelectorAll('[data-id]'),v=>[v.dataset.id,v]));
   const {name,align,readMidi}=globalThis.InkCompare;
-  const {demo,readFile,written}=globalThis.InkScore;
+  const {demo,readFile,written,exportCard,cardFilename}=globalThis.InkScore;
   const {Guide,Take,forBars,problemBars,range}=globalThis.InkPractice;
   const draw=globalThis.InkEngraver(el.paper);
   const kinds={wrong:'错音',miss:'漏音',extra:'多音',early:'抢拍',late:'拖拍'};
-  const fail=message=>{el.error.textContent=message;el.error.hidden=false;};
-  const clear=()=>{el.error.hidden=true;el.error.textContent='';};
+  const fail=message=>{el.exportInfo.hidden=true;el.error.textContent=message;el.error.hidden=false;};
+  const clear=()=>{el.exportInfo.hidden=el.error.hidden=true;el.error.textContent='';};
   const audio=globalThis.InkAudio(fail);
   const state={
     score:null,builtin:true,mode:'step',page:0,selection:null,events:[],guide:null,take:null,
@@ -169,7 +169,7 @@
   function lockTakeControls() {
     const locked=recording();
     el.openScore.disabled=el.openTake.disabled=el.example.disabled=el.version.disabled=locked;
-    el.scope.disabled=el.step.disabled=el.play.disabled=locked;
+    el.exportCard.disabled=el.scope.disabled=el.step.disabled=el.play.disabled=locked;
   }
   function renderPage() {
     const count=state.selection.pages.length;
@@ -379,6 +379,20 @@
   narrow.addEventListener('change',()=>{ensureVisible();keyboard();});
   el.openScore.onclick=()=>el.scoreFile.click();
   el.openTake.onclick=()=>el.takeFile.click();
+  el.exportCard.onclick=()=>{
+    clear();
+    try {
+      const blob=new Blob([exportCard(state.score)],{type:'application/json'});
+      const link=document.createElement('a');
+      link.download=cardFilename(state.score);
+      const url=URL.createObjectURL(blob);
+      link.href=url;
+      setTimeout(()=>URL.revokeObjectURL(url),60000);
+      link.click();
+      el.exportInfo.textContent='请将下载的全曲文件「'+link.download+'」复制到 SD 卡根目录下的 scores 文件夹。';
+      el.exportInfo.hidden=false;
+    } catch(e) {fail(e.message||'导出曲谱失败。');}
+  };
   async function read(inputFile,isScore) {
     const file=inputFile.files[0];inputFile.value='';
     if (!file) return;
