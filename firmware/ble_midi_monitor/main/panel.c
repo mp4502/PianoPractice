@@ -276,7 +276,7 @@ static void catalog_screen(const panel_view_t *v)
     card_icon(6, 6);
     label(32, 18, 75, "SD 曲库", false, false, true);
     box(0, TOP - 2, 200, 2, true);
-    if (v->kind == VIEW_READING) {
+    if (v->kind == VIEW_READING || v->kind == VIEW_OPENING) {
         title(84, "正在读取曲谱");
         note(116, "请勿拔卡");
         button(0, 200, "返回", false);
@@ -314,7 +314,9 @@ static void catalog_screen(const panel_view_t *v)
         rounded(6, y+9, 26, 24, 5, true);
         snprintf(info, sizeof(info), "%02u", index+1);
         label(6, y+21, 26, info, true, true, false);
-        label(39, y+17, 157, score->title, false, false, true);
+        label(36, y+17, 149, score->title, false, false, true);
+        stroke(187, y+11, 193, y+17, true);
+        stroke(193, y+17, 187, y+23, true);
         snprintf(info, sizeof(info), score->groups > 999 ? "%u小节 %u组 %uBPM" : "%u 小节  %u 组  %u BPM",
                  (unsigned)score->measures, (unsigned)score->groups, (unsigned)score->bpm);
         label(6, y+41, 188, info, true, true, true);
@@ -324,6 +326,125 @@ static void catalog_screen(const panel_view_t *v)
     button(0, w, "返回", false);
     button(w, w, "重读", pages == 1);
     if (pages > 1) button(2*w, 200-2*w, v->page+1 == pages ? "首页" : "下页", true);
+}
+
+static void lesson_screen(const panel_view_t *v)
+{
+    const guide_view_t *g = &v->guide;
+    char detail[64];
+    card_icon(6, 6);
+    label(32, 18, 100, "逐音练习", false, false, true);
+    box(0, TOP-2, 200, 2, true);
+    if (v->kind == VIEW_LESSON_ERROR) {
+        title(79, "未能打开曲谱");
+        note(115, v->reason);
+        button(0, 100, "返回", false);
+        button(100, 100, "重读", true);
+        return;
+    }
+    if (v->kind == VIEW_FINISHED) {
+        title(g->errors ? 57 : 62, g->errors ? "练习完成" : "全部弹对");
+        snprintf(detail, sizeof(detail), "完成 %u 组", (unsigned)g->total);
+        note(g->errors ? 83 : 92, detail);
+        if (g->errors) {
+            snprintf(detail, sizeof(detail), "%u 组有错音  共 %u 次",
+                     (unsigned)g->error_groups, (unsigned)g->errors);
+            note(106, detail);
+            snprintf(detail, sizeof(detail), "首次错在第 %u 小节", g->first_error_measure);
+            note(130, detail);
+        } else {
+            note(119, v->scores[0].title);
+        }
+        button(0, 96, "曲库", false);
+        button(96, 104, "再弹一次", true);
+        return;
+    }
+
+    const card_score_t *song = &v->scores[0];
+    rounded(135, 6, 62, 24, 6, true);
+    label(135, 18, 62, v->paused ? "已暂停" : v->connected ? "已连接" : "未连接",
+          true, true, false);
+    title(65, song->title);
+    if (v->paused) {
+        snprintf(detail, sizeof(detail), "第 %u 小节   %u / %u 组", g->target.measure,
+                 (unsigned)g->index+1, (unsigned)g->total);
+    } else {
+        snprintf(detail, sizeof(detail), "%u 小节  %u 组  %u BPM",
+                 song->measures, (unsigned)song->groups, song->bpm);
+    }
+    note(96, detail);
+    if (!v->connected) {
+        note(127, "先连接蓝牙乐器");
+        button(0, 95, "曲库", false);
+        button(95, 105, "选琴", true);
+    } else if (v->paused) {
+        if (v->reason) note(127, v->reason);
+        else {
+            snprintf(detail, sizeof(detail), "已弹错 %u 次", (unsigned)g->errors);
+            note(127, detail);
+        }
+        button(0, 66, "曲库", false);
+        button(66, 66, "重来", false);
+        button(132, 68, "继续", true);
+    } else {
+        note(127, "弹齐当前音组后前进");
+        button(0, 95, "曲库", false);
+        button(95, 105, "开始练习", true);
+    }
+}
+
+static void guide_screen(const panel_view_t *v)
+{
+    const guide_view_t *g = &v->guide;
+    bool plain = v->kind == VIEW_GUIDE_PLAIN;
+    staff_target(frame, &g->target, g->matched, plain);
+    if (plain) return;
+
+    box(6, 9, 4, 13, true);
+    box(13, 9, 4, 13, true);
+    label(22, 15, 36, "暂停", true, false, true);
+    char status[32];
+    if (g->wrong >= 0) {
+        char wrong[6];
+        pitch_name(wrong, g->wrong);
+        snprintf(status, sizeof(status), "错音 %s", wrong);
+        rounded(55, 3, 90, 24, 6, true);
+        label(55, 15, 90, status, false, true, false);
+    } else {
+        snprintf(status, sizeof(status), "第 %u 小节", g->target.measure);
+        label(53, 15, 94, status, g->target.measure > 99, true, true);
+    }
+    rounded(150, 3, 46, 24, 6, true);
+    label(150, 15, 46, "纯谱", true, true, false);
+    if (g->total) {
+        box(5, 29, 190, 1, true);
+        box(5, 28, 190*g->index/g->total, 3, true);
+    }
+    char names[STEP_NOTES][6];
+    unsigned n = 0;
+    int width = 0;
+    for (unsigned i = 0; i < g->target.count; ++i) {
+        if (g->matched & (1u << i)) continue;
+        pitch_name(names[n], g->target.notes[i]);
+        if (n) width += glyph(' ', false)->width * 2;
+        for (const char *p = names[n]; *p; ++p) width += glyph(*p, false)->width;
+        ++n;
+    }
+    char lines[2][48] = {{0}};
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned row = width > 134 && i >= (n+1)/2;
+        if (lines[row][0]) strcat(lines[row], width > 134 ? " " : "  ");
+        strcat(lines[row], names[i]);
+    }
+    if (lines[1][0]) {
+        note(171, lines[0]);
+        note(189, lines[1]);
+    } else {
+        rounded(5, 167, 190, 30, 7, true);
+        label(7, 182, 42, g->matched ? "还差" : "应弹", true, true, false);
+        box(50, 174, 1, 16, false);
+        label(53, 182, 140, lines[0], false, true, false);
+    }
 }
 
 static void live_screen(const panel_view_t *v)
@@ -378,6 +499,16 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
     memset(frame, 0xff, PANEL_BYTES);
     const device_t *d = &v->row[0];
     switch (v->kind) {
+    case VIEW_LESSON_ERROR:
+    case VIEW_LESSON:
+    case VIEW_FINISHED:
+        lesson_screen(v);
+        break;
+    case VIEW_GUIDE:
+    case VIEW_GUIDE_PLAIN:
+        guide_screen(v);
+        break;
+    case VIEW_OPENING:
     case VIEW_CATALOG:
     case VIEW_READING:
         catalog_screen(v);
@@ -437,15 +568,27 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
     if (x >= PANEL_WIDTH || y >= PANEL_HEIGHT) {
         return ACT_NONE;
     }
-    if (v->kind == VIEW_PLAIN) return ACT_PLAIN;
-    if (v->kind == VIEW_STAFF) {
+    if (v->kind == VIEW_PLAIN || v->kind == VIEW_GUIDE_PLAIN) return ACT_PLAIN;
+    if (v->kind == VIEW_STAFF || v->kind == VIEW_GUIDE) {
         if (y >= 39) return ACT_NONE;
         if (x < 64) return ACT_BACK;
         return x >= 138 ? ACT_PLAIN : ACT_NONE;
     }
-    if (v->kind == VIEW_READING) return y >= FOOT ? ACT_BACK : ACT_NONE;
-    if (v->kind == VIEW_CATALOG) {
+    if (v->kind == VIEW_LESSON || v->kind == VIEW_FINISHED || v->kind == VIEW_LESSON_ERROR) {
         if (y < FOOT) return ACT_NONE;
+        if (v->kind == VIEW_LESSON_ERROR) return x < 100 ? ACT_BACK : ACT_CATALOG;
+        if (v->kind == VIEW_FINISHED) return x < 96 ? ACT_BACK : ACT_RESTART;
+        if (!v->connected) return x < 95 ? ACT_BACK : ACT_CHOOSE_DEVICE;
+        if (v->paused) return x < 66 ? ACT_BACK : x < 132 ? ACT_RESTART : ACT_START;
+        return x < 95 ? ACT_BACK : ACT_START;
+    }
+    if (v->kind == VIEW_READING || v->kind == VIEW_OPENING) return y >= FOOT ? ACT_BACK : ACT_NONE;
+    if (v->kind == VIEW_CATALOG) {
+        if (y < TOP) return ACT_NONE;
+        if (y < FOOT) {
+            unsigned index = v->page * ROWS + (y - TOP) / ROW_HEIGHT;
+            return v->catalog_status == CATALOG_OK && index < v->visible ? (int)index+1 : ACT_NONE;
+        }
         unsigned w = page_count(v) > 1 ? 66 : 100;
         if (x < w) return ACT_BACK;
         return x < 2*w ? ACT_CATALOG : ACT_NEXT;

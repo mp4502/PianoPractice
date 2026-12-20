@@ -1,6 +1,7 @@
 /* BLE MIDI instrument -> ESP32-S3 -> e-paper. No MIDI commands are sent to the piano. */
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_attr.h"
@@ -18,6 +19,7 @@
 #include "board.h"
 #include "sd_card.h"
 #include "live_refresh.h"
+#include "keys.h"
 
 extern void ble_store_config_init(void);
 
@@ -44,9 +46,7 @@ static const struct ble_gap_conn_params midi_connection = {
 typedef struct {
     uint32_t connection, sequence;
     uint16_t len;
-#ifdef CONFIG_PIANO_SERIAL_DEBUG
-    int64_t rx_ms;
-#endif
+    uint32_t take, rx_ms;
     uint8_t data[BLE_ATT_ATTR_MAX_LEN];
 } notification_t;
 
@@ -56,7 +56,7 @@ typedef struct {
 } note_update_t;
 
 static QueueHandle_t packets, views, inputs, displayed, updates;
-static QueueHandle_t card_requests, card_results;
+static QueueHandle_t card_requests, card_results, presses, input_errors;
 static struct ble_npl_callout input_timer;
 static device_picker_t picker;
 static device_t selected;
@@ -83,30 +83,74 @@ static live_refresh_t refresh;
 static bool auto_open;
 static const char *reason;
 static unsigned catalog_page;
-// Readable by the host only on VIEW_CATALOG. The host leaves that page
-// before handing ownership to the card task. Only the generation crosses queues.
 static catalog_t library;
+static lesson_t *lesson;
+static guide_t guide;
+static uint32_t take;
+static bool paused, needs_refresh;
+static int64_t last_guide_draw;
+static const char *lesson_message;
 
+typedef struct {
+    uint32_t generation;
+    unsigned number; // zero scans the directory, otherwise a one-based catalog index
+} card_request_t;
+
+typedef struct {
+    uint32_t generation;
+    lesson_status_t status;
+    lesson_t *song;
+} card_result_t;
+
+// The host does not access the catalog during a scan. Loading a selected
+// song only reads the catalog and never mutates the displayed list.
 static void card_task(void *arg)
 {
-    uint32_t request;
+    card_request_t request;
     for (;;) {
         if (xQueueReceive(card_requests, &request, portMAX_DELAY) != pdTRUE) continue;
+        card_result_t result = {.generation = request.generation};
         esp_err_t rc = sd_card_mount();
         if (rc == ESP_OK) {
-            catalog_scan(SD_MOUNT_PATH "/scores", &library);
+            if (request.number) {
+                result.status = lesson_load(SD_MOUNT_PATH "/scores",
+                                            &library.entries[request.number-1], &result.song);
+            } else {
+                catalog_scan(SD_MOUNT_PATH "/scores", &library);
+            }
             rc = sd_card_unmount();
-            if (rc != ESP_OK) {
+            if (rc != ESP_OK && !request.number) {
                 memset(&library, 0, sizeof(library));
                 library.status = CATALOG_IO_ERROR;
             }
-        } else {
+        } else if (!request.number) {
             memset(&library, 0, sizeof(library));
             library.status = CATALOG_NO_CARD;
         }
-        if (rc != ESP_OK) ESP_LOGW(TAG, "SD card: %s", esp_err_to_name(rc));
-        xQueueOverwrite(card_results, &request);
+        if (rc != ESP_OK) {
+            ESP_LOGW(TAG, "SD card: %s", esp_err_to_name(rc));
+            free(result.song);
+            result.song = NULL;
+            result.status = LESSON_IO_ERROR;
+        }
+        // Ownership passes to the host, including results for cancelled pages.
+        xQueueSend(card_results, &result, portMAX_DELAY);
     }
+}
+
+static bool guiding(void)
+{
+    return current_view == VIEW_GUIDE || current_view == VIEW_GUIDE_PLAIN;
+}
+
+static void close_lesson(void)
+{
+    take = 0;
+    guide = (guide_t){0};
+    paused = needs_refresh = false;
+    lesson_message = NULL;
+    free(lesson);
+    lesson = NULL;
 }
 
 static void send_view(void)
@@ -116,7 +160,15 @@ static void send_view(void)
         .visible = picker.visible, .total = picker.count, .reason = reason,
         .live = latest, .auto_open = auto_open,
     };
-    if (current_view == VIEW_CATALOG) {
+    if (guiding() || current_view == VIEW_LESSON || current_view == VIEW_FINISHED) {
+        view.guide = guide.view;
+        view.scores[0] = lesson->score;
+        view.connected = state == READY;
+        view.paused = paused;
+        view.reason = lesson_message;
+    } else if (current_view == VIEW_LESSON_ERROR) {
+        view.reason = lesson_message;
+    } else if (current_view == VIEW_CATALOG) {
         view.page = catalog_page;
         view.visible = library.count;
         view.catalog_status = library.status;
@@ -155,6 +207,12 @@ static void present(view_kind_t kind)
     // A layout change invalidates old taps. A new chord leaves hit targets intact.
     ++generation;
     current_view = kind;
+    if (guiding()) {
+        last_guide_draw = esp_timer_get_time() / 1000;
+        needs_refresh = false;
+    } else {
+        take = 0;
+    }
     if (kind == VIEW_STAFF || kind == VIEW_PLAIN || kind == VIEW_READY) {
         live_snapshot_t visible = visible_notes();
         live_refresh_reset(&refresh, &visible, esp_timer_get_time() / 1000);
@@ -212,40 +270,47 @@ static void touch_task(void *arg)
     }
 }
 
-// Owned exclusively by midi_task and its synchronous decoder callback.
-static live_notes_t notes;
-
-static void receive_event(const midi_event_t *event, void *context)
-{
-    live_notes_apply(&notes, event);
 #ifdef CONFIG_PIANO_SERIAL_DEBUG
+static void log_event(const midi_event_t *event, void *context)
+{
     char line[96];
     midi_format(line, sizeof(line), event);
     const notification_t *packet = context;
-    printf("rx=%" PRId64 " %s\n", packet->rx_ms, line);
-#endif
+    printf("rx=%" PRIu32 " %s\n", packet->rx_ms, line);
 }
+#endif
 
 static void midi_task(void *arg)
 {
+    static live_notes_t notes;
+    static attacks_t attacks;
     notification_t packet;
     uint32_t session = 0, last = 0;
+    midi_handler_t debug = NULL;
+#ifdef CONFIG_PIANO_SERIAL_DEBUG
+    debug = log_event;
+#endif
     for (;;) {
         if (xQueueReceive(packets, &packet, portMAX_DELAY) != pdTRUE) continue;
-        // A new connection or a missing packet might otherwise leave stuck keys.
-        if (session != packet.connection || last + 1 != packet.sequence) {
-            live_notes_reset(&notes);
-        }
+        if (session != packet.connection || last + 1 != packet.sequence) live_notes_reset(&notes);
         last = packet.sequence;
         session = packet.connection;
 #ifdef CONFIG_PIANO_DUMP_RAW
         ESP_LOG_BUFFER_HEX("BLE MIDI", packet.data, packet.len);
 #endif
-        if (!ble_midi_decode(packet.data, packet.len, receive_event, &packet)) {
-            live_notes_reset(&notes); // A truncated release must not leave a key sounding.
-            ESP_LOGW(TAG, "Malformed BLE MIDI notification (%u bytes)", packet.len);
+        bool valid = keys_decode(&notes, &attacks, packet.data, packet.len, debug, &packet);
+        if (!valid) ESP_LOGW(TAG, "Malformed BLE MIDI notification (%u bytes)", packet.len);
+        if (packet.take) {
+            // Single producer. Either enqueue the whole chord or signal input loss.
+            if (!valid || uxQueueSpacesAvailable(presses) < attacks.count) {
+                xQueueOverwrite(input_errors, &packet.take);
+            } else {
+                for (unsigned i = 0; i < attacks.count; ++i) {
+                    key_press_t hit = keys_press(&attacks, i, packet.take, packet.rx_ms);
+                    xQueueSend(presses, &hit, 0);
+                }
+            }
         }
-        // Coalesce only after processing all channel events in the notification.
         note_update_t update = {.connection = session, .group = live_notes_snapshot(&notes)};
         xQueueOverwrite(updates, &update);
     }
@@ -257,16 +322,16 @@ static void enqueue_packet(struct os_mbuf *om)
     static uint32_t sequence;
     notification_t packet = {
         .connection = connection, .sequence = ++sequence, .len = OS_MBUF_PKTLEN(om),
-#ifdef CONFIG_PIANO_SERIAL_DEBUG
-        .rx_ms = esp_timer_get_time() / 1000,
-#endif
+        .take = take, .rx_ms = esp_timer_get_time() / 1000,
     };
     if (packet.len > sizeof(packet.data) ||
         os_mbuf_copydata(om, 0, packet.len, packet.data) != 0) {
+        if (take) xQueueOverwrite(input_errors, &take);
         ESP_LOGW(TAG, "Invalid notification length: %u", packet.len);
         return;
     }
     if (xQueueSend(packets, &packet, 0) != pdTRUE) {
+        if (take) xQueueOverwrite(input_errors, &take);
         ESP_LOGW(TAG, "MIDI queue full, dropped one notification");
     }
 }
@@ -279,6 +344,11 @@ static void clear_peer(void)
 
 static void start_scan(bool reconnect)
 {
+    if (guiding() || (lesson && paused)) {
+        guide_interrupt(&guide);
+        paused = true;
+        lesson_message = "连接中断 请重弹本组";
+    }
     memset(&picker, 0, sizeof(picker));
     rejoin = reconnect;
     page = instrument_count = 0;
@@ -385,6 +455,78 @@ static void disconnect_bad_peer(const char *step, int status)
     stop_connection(false);
 }
 
+static void request_card(unsigned number)
+{
+    present(number ? VIEW_OPENING : VIEW_READING);
+    card_request_t request = {.generation = generation, .number = number};
+    xQueueOverwrite(card_requests, &request);
+}
+
+static void receive_card(const card_result_t *result)
+{
+    if (result->generation != generation || (current_view != VIEW_READING && current_view != VIEW_OPENING)) {
+        free(result->song);
+        return;
+    }
+    if (current_view == VIEW_READING) {
+        present(VIEW_CATALOG);
+    } else if (result->song) {
+        close_lesson();
+        lesson = result->song;
+        guide_begin(&guide, lesson);
+        auto_open = false;
+        present(VIEW_LESSON);
+    } else {
+        lesson_message = result->status == LESSON_CHANGED ? "曲谱有变化 请重读" :
+                         result->status == LESSON_NO_MEMORY ? "内存不足 请缩短曲谱" : "请检查 SD 卡";
+        present(VIEW_LESSON_ERROR);
+    }
+}
+
+static void start_guide(bool restart)
+{
+    if (restart) guide_begin(&guide, lesson);
+    paused = false;
+    lesson_message = NULL;
+    present(VIEW_GUIDE);
+    take = generation; // stays constant across redraws and notation-only toggles
+}
+
+static void pause_guide(const char *message)
+{
+    if (message) guide_interrupt(&guide);
+    lesson_message = message;
+    paused = true;
+    take = 0;
+    present(VIEW_LESSON);
+}
+
+static void poll_keys(void)
+{
+    uint32_t lost;
+    if (xQueueReceive(input_errors, &lost, 0) == pdTRUE && take && lost == take) {
+        pause_guide("输入中断 请重弹本组");
+    }
+    // Bound each drain so a flood of notifications cannot occupy the BLE host indefinitely.
+    key_press_t key;
+    unsigned count = uxQueueMessagesWaiting(presses);
+    while (count-- && xQueueReceive(presses, &key, 0) == pdTRUE) {
+        if (!take || key.take != take || !guiding()) continue;
+        if (guide_press(&guide, key.pitch)) needs_refresh = true;
+        if (guide.view.index == guide.view.total) {
+            take = 0;
+            needs_refresh = false;
+            present(VIEW_FINISHED);
+        }
+    }
+    int64_t now = esp_timer_get_time() / 1000;
+    if (guiding() && needs_refresh && now - last_guide_draw >= 500) {
+        last_guide_draw = now;
+        needs_refresh = false;
+        send_view();
+    }
+}
+
 static void handle_input(const panel_input_t *in)
 {
     if (in->generation != generation) {
@@ -392,15 +534,35 @@ static void handle_input(const panel_input_t *in)
     }
     int cmd = in->action;
     if (cmd == ACT_CATALOG && (current_view == VIEW_LIST || current_view == VIEW_READY ||
-                               current_view == VIEW_CATALOG)) {
+                               current_view == VIEW_CATALOG || current_view == VIEW_LESSON_ERROR)) {
+        close_lesson();
         catalog_page = 0;
-        present(VIEW_READING);
-        xQueueOverwrite(card_requests, &generation);
+        request_card(0);
+    } else if (current_view == VIEW_OPENING || current_view == VIEW_LESSON_ERROR) {
+        if (cmd == ACT_BACK) present(VIEW_CATALOG);
+    } else if (current_view == VIEW_LESSON || current_view == VIEW_FINISHED) {
+        if (cmd == ACT_BACK) {
+            close_lesson();
+            present(VIEW_CATALOG);
+        } else if (cmd == ACT_CHOOSE_DEVICE && state == CHOOSING) {
+            if (picker.visible) present(VIEW_LIST);
+            else start_scan(false);
+        } else if (state == READY && (cmd == ACT_RESTART || cmd == ACT_START)) {
+            start_guide(cmd == ACT_RESTART);
+        }
+    } else if (guiding()) {
+        if (cmd == ACT_BACK) pause_guide(NULL);
+        else if (cmd == ACT_PLAIN) {
+            present(current_view == VIEW_GUIDE ? VIEW_GUIDE_PLAIN : VIEW_GUIDE);
+        }
     } else if (current_view == VIEW_CATALOG || current_view == VIEW_READING) {
         if (cmd == ACT_BACK) {
             // A note played while browsing must not immediately reopen practice.
             if (state == READY && latest.count) auto_open = false;
             present(state == READY ? VIEW_READY : VIEW_LIST);
+        } else if (current_view == VIEW_CATALOG && cmd > 0 && (unsigned)cmd <= library.count &&
+                   ((unsigned)cmd - 1)/ROWS == catalog_page) {
+            request_card(cmd);
         } else if (current_view == VIEW_CATALOG && cmd == ACT_NEXT && library.count > ROWS) {
             catalog_page = (catalog_page + 1) % ((library.count + ROWS - 1) / ROWS);
             present(VIEW_CATALOG);
@@ -457,11 +619,9 @@ static void poll_input(struct ble_npl_event *event)
     while (xQueueReceive(inputs, &in, 0) == pdTRUE) {
         handle_input(&in);
     }
-    uint32_t completed;
-    if (xQueueReceive(card_results, &completed, 0) == pdTRUE &&
-        current_view == VIEW_READING && completed == generation) {
-        present(VIEW_CATALOG);
-    }
+    card_result_t completed;
+    if (xQueueReceive(card_results, &completed, 0) == pdTRUE) receive_card(&completed);
+    poll_keys();
     note_update_t update;
     if (xQueueReceive(updates, &update, 0) == pdTRUE &&
         state == READY && update.connection == connection) {
@@ -497,9 +657,10 @@ static int subscribed(uint16_t conn, const struct ble_gatt_error *error,
     } else {
         ++connection;
         latest = (live_snapshot_t){0};
-        auto_open = true;
+        auto_open = !lesson;
         state = READY;
-        present(VIEW_READY);
+        if (lesson && guide.view.index == guide.view.total) present(VIEW_FINISHED);
+        else present(lesson ? VIEW_LESSON : VIEW_READY);
     }
     return 0;
 }
@@ -704,9 +865,12 @@ void app_main(void)
     inputs = xQueueCreate(6, sizeof(panel_input_t));
     displayed = xQueueCreate(1, sizeof(panel_view_t));
     updates = xQueueCreate(1, sizeof(note_update_t));
-    card_requests = xQueueCreate(1, sizeof(uint32_t));
-    card_results = xQueueCreate(1, sizeof(uint32_t));
-    if (!packets || !views || !inputs || !displayed || !updates || !card_requests || !card_results ||
+    card_requests = xQueueCreate(1, sizeof(card_request_t));
+    card_results = xQueueCreate(1, sizeof(card_result_t));
+    presses = xQueueCreate(256, sizeof(key_press_t));
+    input_errors = xQueueCreate(1, sizeof(uint32_t));
+    if (!packets || !views || !inputs || !displayed || !updates ||
+        !card_requests || !card_results || !presses || !input_errors ||
         xTaskCreate(card_task, "sd_card", 8192, NULL, 2, NULL) != pdPASS ||
         xTaskCreate(touch_task, "touch", 4096, NULL, 3, NULL) != pdPASS ||
         xTaskCreate(midi_task, "midi", 4096, NULL, 4, NULL) != pdPASS ||

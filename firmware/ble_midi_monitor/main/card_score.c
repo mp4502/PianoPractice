@@ -6,6 +6,8 @@
 
 typedef struct {
     FILE *file;
+    score_step_t *steps;
+    uint32_t capacity;
     unsigned char bytes[1024];
     size_t pos, len, total;
     int ch;
@@ -136,15 +138,34 @@ static bool next_beat(reader_t *r, double *previous)
     return true;
 }
 
-static int pitches(reader_t *r)
+// Keep a sorted set for matching and drawing. Upper staff wins a unison,
+// independently of the order of the fields in the JSON document.
+static void add_pitch(score_step_t *step, uint8_t pitch, bool upper)
 {
-    if (!take(r, '[')) return -1;
-    if (take(r, ']')) return 0;
-    int count = 0;
+    unsigned i = 0;
+    while (i < step->count && step->notes[i] < pitch) ++i;
+    uint16_t bit = 1u << i;
+    if (i == step->count || step->notes[i] != pitch) {
+        memmove(step->notes + i + 1, step->notes + i, step->count - i);
+        step->notes[i] = pitch;
+        ++step->count;
+        unsigned below = bit - 1;
+        step->upper = (step->upper & below) | ((step->upper & ~below) << 1);
+    }
+    if (upper) step->upper |= bit;
+}
+
+static bool pitches(reader_t *r, score_step_t *step, bool upper)
+{
+    if (!take(r, '[')) return false;
+    if (take(r, ']')) return true;
+    unsigned count = 0;
     do {
-        if (++count > 5 || integer(r, 21, 108) < 0) return -1;
+        int pitch = integer(r, 21, 108);
+        if (++count > STEP_NOTES / 2 || pitch < 0) return false;
+        add_pitch(step, pitch, upper);
     } while (take(r, ','));
-    return take(r, ']') ? count : -1;
+    return take(r, ']');
 }
 
 static bool events(reader_t *r, card_score_t *out)
@@ -157,19 +178,22 @@ static bool events(reader_t *r, card_score_t *out)
     do {
         if (++count > 256 || !take(r, '{')) return false;
         unsigned seen = 0;
-        int notes = 0;
+        score_step_t step = {.measure = out->measures};
         do {
             int k = field(r, keys, &seen);
             if (k < 0) return false;
             if (k == 0) {
                 if (!next_beat(r, &previous)) return false;
-            } else {
-                int n = pitches(r);
-                if (n < 0) return false;
-                notes += n;
+                step.beat = (float)previous;
+            } else if (!pitches(r, &step, k == 1)) {
+                return false;
             }
         } while (take(r, ','));
-        if (seen != 7 || !notes || !take(r, '}')) return false;
+        if (seen != 7 || !step.count || !take(r, '}')) return false;
+        if (r->steps) {
+            if (out->groups >= r->capacity) return false;
+            r->steps[out->groups] = step;
+        }
         ++out->groups;
     } while (take(r, ','));
     return take(r, ']');
@@ -205,10 +229,10 @@ static bool measures(reader_t *r, card_score_t *out)
     return take(r, ']') && out->groups;
 }
 
-bool card_score_read(FILE *file, card_score_t *out)
+bool card_score_decode(FILE *file, card_score_t *out, score_step_t *steps, uint32_t capacity)
 {
     static const char *const keys[] = {"version", "title", "bpm", "measures", NULL};
-    reader_t r = {.file = file};
+    reader_t r = {.file = file, .steps = steps, .capacity = capacity};
     card_score_t score = {0};
     unsigned seen = 0;
     advance(&r);
@@ -237,4 +261,9 @@ bool card_score_read(FILE *file, card_score_t *out)
     if (seen != 15 || !take(&r, '}') || peek(&r) != EOF || r.failed) return false;
     *out = score;
     return true;
+}
+
+bool card_score_read(FILE *file, card_score_t *out)
+{
+    return card_score_decode(file, out, NULL, 0);
 }

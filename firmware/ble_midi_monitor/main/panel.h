@@ -1,5 +1,5 @@
 #pragma once
-#include "catalog.h"
+#include "guide.h"
 #include "device_picker.h"
 #include "live_notes.h"
 
@@ -7,7 +7,8 @@ enum { PANEL_WIDTH = 200, PANEL_HEIGHT = 200, PANEL_BYTES = 5000, ROWS = 2 };
 typedef enum {
     VIEW_SCAN, VIEW_REJOIN, VIEW_LIST, VIEW_CONNECT, VIEW_READY, VIEW_ERROR,
     VIEW_CLOSING, VIEW_TOUCH_ERROR, VIEW_STAFF, VIEW_PLAIN,
-    VIEW_READING, VIEW_CATALOG
+    VIEW_READING, VIEW_CATALOG, VIEW_OPENING, VIEW_LESSON_ERROR, VIEW_LESSON,
+    VIEW_GUIDE, VIEW_GUIDE_PLAIN, VIEW_FINISHED
 } view_kind_t;
 
 typedef struct {
@@ -24,14 +25,17 @@ typedef struct {
     bool all;
     bool auto_open;
     live_snapshot_t live;
+    bool connected, paused;
+    guide_view_t guide;
     const char *reason;     // Only static strings cross the task boundary.
 } panel_view_t;
 
 enum { ACT_NONE = 0, ACT_SCAN = -1, ACT_FILTER = -2, ACT_NEXT = -3,
-       ACT_BACK = -4, ACT_PRACTICE = -5, ACT_PLAIN = -6, ACT_CATALOG = -7 };
+       ACT_BACK = -4, ACT_PRACTICE = -5, ACT_PLAIN = -6, ACT_CATALOG = -7,
+       ACT_START = -8, ACT_RESTART = -9, ACT_CHOOSE_DEVICE = -10 };
 typedef struct {
     uint32_t generation;
-    int action;             // positive = one-based index in the frozen scan list
+    int action;             // positive = one-based index in the displayed list
 } panel_input_t;
 
 typedef struct {

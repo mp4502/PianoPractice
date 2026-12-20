@@ -1,5 +1,6 @@
 #pragma once
 #include "live_notes.h"
+#include "card_score.h"
 
 typedef struct {
     int x, y;
@@ -10,9 +11,11 @@ typedef struct {
     int gap;       // staff line spacing, pixels
     int treble_y;  // top (F5) line
     int bass_y;    // top (A3) line
-    staff_pitch_t pitch[8];
+    staff_pitch_t pitch[STEP_NOTES];
 } staff_layout_t;
 
 staff_layout_t staff_layout(const live_snapshot_t *group, bool plain);
 void staff_draw(uint8_t *pixels, const live_snapshot_t *group, bool plain);
 void pitch_name(char out[6], uint8_t midi);
+staff_layout_t staff_target_layout(const score_step_t *step, bool plain);
+void staff_target(uint8_t *pixels, const score_step_t *step, uint16_t matched, bool plain);

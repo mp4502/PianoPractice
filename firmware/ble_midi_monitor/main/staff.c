@@ -26,7 +26,7 @@ static int step_y(int steps, int gap)
     return (v + (v < 0 ? -1 : 1)) / 2;
 }
 
-staff_layout_t staff_layout(const live_snapshot_t *group, bool plain)
+staff_layout_t staff_target_layout(const score_step_t *group, bool plain)
 {
     staff_layout_t s = {0};
     const int top = plain ? 2 : 31, bottom = plain ? 197 : 162;
@@ -37,22 +37,30 @@ staff_layout_t staff_layout(const live_snapshot_t *group, bool plain)
         s.treble_y = step_y(-11, g);
         s.bass_y = step_y(3, g);
         int low = s.treble_y - (g * 3 + 1) / 2, high = s.bass_y + 4 * g + 1;
+        int upper_bottom = s.treble_y + 4*g, lower_top = s.bass_y;
         int x_max = 0;
         for (unsigned i = 0; i < group->count; ++i) {
             int m = group->notes[i];
             staff_pitch_t *p = &s.pitch[i];
-            p->treble = m >= 60;
+            p->treble = (group->upper & (1u << i)) != 0;
             p->sharp = names[m % 12][1] == '#';
             int step = 7 * (m / 12) + degree[m % 12];
-            p->y = step_y(35 - step + (p->treble ? -1 : 1), g);
+            p->y = p->treble ? s.treble_y + step_y(45 - step, g)
+                             : s.bass_y + step_y(33 - step, g);
             int margin = p->sharp ? g + 1 : g / 2 + 1;
-            if (p->y - margin < low) low = p->y - margin;
-            if (p->y + margin > high) high = p->y + margin;
+            if (p->treble) {
+                if (p->y - margin < low) low = p->y - margin;
+                if (p->y + margin > upper_bottom) upper_bottom = p->y + margin;
+            } else {
+                if (p->y - margin < lower_top) lower_top = p->y - margin;
+                if (p->y + margin > high) high = p->y + margin;
+            }
             p->x = 0;
             // Seconds, adjacent accidentals and e.g. C + C# need their
             // own space. Thirds and wider intervals normally stack.
             for (unsigned j = 0; j < i; ++j) {
                 const staff_pitch_t *q = &s.pitch[j];
+                if (q->treble != p->treble) continue;
                 int dy = abs(q->y - p->y);
                 if (dy < g || (p->sharp && q->sharp && dy < 2*g)) {
                     int x = q->x + (p->sharp ? 5*g/2 + 2 : 3*g/2 + 1);
@@ -60,6 +68,16 @@ staff_layout_t staff_layout(const live_snapshot_t *group, bool plain)
                 }
             }
             if (p->x > x_max) x_max = p->x;
+        }
+        // With crossing hands the bass may be above C4 and the treble below.
+        // Separate their ledger lines instead of swapping the written staves.
+        int extra = upper_bottom + g/2 - lower_top;
+        if (extra > 0) {
+            s.bass_y += extra;
+            high += extra;
+            for (unsigned i = 0; i < group->count; ++i) {
+                if (!s.pitch[i].treble) s.pitch[i].y += extra;
+            }
         }
         if ((high - low > bottom - top || x_max + 3*g > 144) && g > 3) continue;
         int cy = 100;
@@ -100,13 +118,14 @@ static void draw_clef(uint8_t *buf, const clef_t *clef, int top)
     }
 }
 
-static void head(uint8_t *buf, int x, int y, int gap)
+static void head(uint8_t *buf, int x, int y, int gap, bool hollow)
 {
     // An inclined ellipse with a 1.35:0.9 width-to-height ratio.
     for (int j = -gap/2; j <= gap/2; ++j) {
         for (int i = -gap; i <= gap; ++i) {
             int a = 3*i - j, b = i + 3*j;
-            if (4*a*a + 9*b*b <= 18*gap*gap) pixel(buf, x+i, y+j, true);
+            int d = 4*a*a + 9*b*b;
+            if (d <= 18*gap*gap) pixel(buf, x+i, y+j, !hollow || d > 5*gap*gap);
         }
     }
 }
@@ -129,9 +148,9 @@ static void sharp(uint8_t *buf, int x, int y, int gap)
     }
 }
 
-void staff_draw(uint8_t *pixels, const live_snapshot_t *group, bool plain)
+void staff_target(uint8_t *pixels, const score_step_t *group, uint16_t matched, bool plain)
 {
-    staff_layout_t s = staff_layout(group, plain);
+    staff_layout_t s = staff_target_layout(group, plain);
     int g = s.gap;
     for (int row = 0; row < 5; ++row) {
         rule(pixels, 6, 193, s.treble_y + row*g);
@@ -152,7 +171,30 @@ void staff_draw(uint8_t *pixels, const live_snapshot_t *group, bool plain)
         for (int y = top + 5*g; y <= p->y; y += g) {
             rule(pixels, p->x-g, p->x+g, y);
         }
-        head(pixels, p->x, p->y, g);
+        head(pixels, p->x, p->y, g, (matched & (1u << i)) != 0);
         if (p->sharp) sharp(pixels, p->x - (3*g/2 + 1), p->y, g);
     }
+}
+
+// Live MIDI carries pitch but no staff assignment. Infer a split at C4 only here.
+static score_step_t infer_staff(const live_snapshot_t *live)
+{
+    score_step_t group = {.count = live->count};
+    for (unsigned i = 0; i < live->count; ++i) {
+        group.notes[i] = live->notes[i];
+        if (group.notes[i] >= 60) group.upper |= 1u << i;
+    }
+    return group;
+}
+
+staff_layout_t staff_layout(const live_snapshot_t *group, bool plain)
+{
+    score_step_t step = infer_staff(group);
+    return staff_target_layout(&step, plain);
+}
+
+void staff_draw(uint8_t *pixels, const live_snapshot_t *group, bool plain)
+{
+    score_step_t step = infer_staff(group);
+    staff_target(pixels, &step, 0, plain);
 }

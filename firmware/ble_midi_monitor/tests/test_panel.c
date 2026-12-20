@@ -189,7 +189,7 @@ static void test_catalog(void)
     v.scores[0] = (card_score_t){"晨光练习曲 单手版", 80, 4, 16};
     v.scores[1] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
     check_frame(&v);
-    assert(panel_tap(&v, 120, 78) == ACT_NONE && panel_tap(&v, 170, 175) == ACT_NEXT);
+    assert(panel_tap(&v, 120, 78) == 1 && panel_tap(&v, 170, 175) == ACT_NEXT);
     v.page = 1;
     v.scores[0] = (card_score_t){"五指练习", 60, 2, 8};
     check_frame(&v);
@@ -210,6 +210,60 @@ static void test_catalog(void)
     }
 }
 
+static void test_lesson(void)
+{
+    panel_view_t v = {.kind = VIEW_LESSON};
+    v.scores[0] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
+    v.guide = (guide_view_t){.total = 16, .wrong = GUIDE_NO_ERROR,
+        .target = {.measure = 1, .beat = 1, .notes = {48,60}, .upper = 2, .count = 2}};
+    assert(panel_tap(&v, 120, 176) == ACT_CHOOSE_DEVICE);
+    check_frame(&v);
+    v.connected = true;
+    assert(panel_tap(&v, 120, 176) == ACT_START);
+    check_frame(&v);
+    v.kind = VIEW_GUIDE;
+    assert(panel_tap(&v, 90, 120) == ACT_NONE);
+    assert(panel_tap(&v, 19, 15) == ACT_BACK && panel_tap(&v, 155, 20) == ACT_PLAIN);
+    check_frame(&v);
+    v.guide.wrong = 62;
+    check_frame(&v);
+    v.guide.matched = 1;
+    v.guide.wrong = GUIDE_NO_ERROR;
+    check_frame(&v);
+    v.guide.wrong = 66;
+    check_frame(&v);
+    v.kind = VIEW_GUIDE_PLAIN;
+    assert(panel_tap(&v, 6, 4) == ACT_PLAIN);
+    check_frame(&v);
+    v.kind = VIEW_LESSON;
+    v.paused = true;
+    v.guide.index = 6;
+    v.guide.target.measure = 2;
+    v.guide.errors = 2;
+    v.guide.error_groups = 1;
+    v.guide.first_error_measure = 1;
+    assert(panel_tap(&v, 26, 176) == ACT_BACK && panel_tap(&v, 94, 176) == ACT_RESTART);
+    assert(panel_tap(&v, 151, 176) == ACT_START);
+    check_frame(&v);
+    v.kind = VIEW_FINISHED;
+    v.guide.index = 16;
+    assert(panel_tap(&v, 146, 176) == ACT_RESTART);
+    check_frame(&v);
+    v.guide.errors = 0;
+    check_frame(&v);
+
+    v.kind = VIEW_GUIDE;
+    v.guide.index = 8;
+    v.guide.wrong = GUIDE_NO_ERROR;
+    v.guide.target = (score_step_t){.measure = 3, .count = 2, .notes = {57,64}, .upper = 1};
+    staff_layout_t s = staff_target_layout(&v.guide.target, false);
+    assert(s.pitch[0].treble && !s.pitch[1].treble && s.pitch[0].y < s.pitch[1].y);
+    check_frame(&v);
+    v.guide.target = (score_step_t){.measure = 4, .count = 10, .upper = 0x3e0,
+        .notes = {37,39,42,44,46,61,63,66,68,70}};
+    check_frame(&v);
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
@@ -218,6 +272,7 @@ int main(int argc, char **argv)
     test_practice();
     test_staff();
     test_catalog();
+    test_lesson();
     if (!preview) {
         puts("Panel tests passed");
     }

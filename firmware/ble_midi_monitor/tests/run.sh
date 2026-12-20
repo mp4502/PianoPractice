@@ -17,3 +17,6 @@ done
 build_test panel main/panel.c main/staff.c
 build_test live_flow main/ble_midi.c main/live_notes.c main/live_refresh.c main/staff.c main/panel.c
 build_test sd_flow main/card_score.c main/catalog.c main/panel.c main/staff.c
+build_test guide main/guide.c main/lesson.c main/card_score.c main/catalog.c
+build_test guided_flow main/ble_midi.c main/live_notes.c main/keys.c main/guide.c main/lesson.c \
+    main/card_score.c main/catalog.c main/panel.c main/staff.c
