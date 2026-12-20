@@ -64,8 +64,9 @@ static esp_err_t list_scores(httpd_req_t *req)
             *p++ = *c;
         }
         *p = 0;
-        snprintf(line, sizeof(line), "%s{\"title\":\"%s\",\"measures\":%u,\"groups\":%u,\"bpm\":%u}",
-                 i ? "," : "", title, (unsigned)s->measures, (unsigned)s->groups, (unsigned)s->bpm);
+        snprintf(line, sizeof(line), "%s{\"title\":\"%s\",\"measures\":%u,\"groups\":%u,\"bpm\":%u%s}",
+                 i ? "," : "", title, (unsigned)s->measures, (unsigned)s->groups, (unsigned)s->bpm,
+                 s->pickup ? ",\"pickup\":true" : "");
         if (httpd_resp_sendstr_chunk(req, line) != ESP_OK) return ESP_FAIL;
     }
     if (httpd_resp_sendstr_chunk(req, "]}") != ESP_OK) return ESP_FAIL;

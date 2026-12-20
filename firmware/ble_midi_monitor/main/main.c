@@ -750,7 +750,7 @@ static void handle_input(const panel_input_t *in)
         } else if (current_view == VIEW_REPORT) {
             if (cmd == ACT_BACK) return_to_lesson(NULL);
             else if (cmd == ACT_FLOW && state == READY) start_flow();
-            else if (cmd == ACT_DETAILS && flow_view(report, cursor).measure) present(VIEW_ISSUE);
+            else if (cmd == ACT_DETAILS && flow_view(report, cursor).has_issue) present(VIEW_ISSUE);
         } else if (cmd == ACT_BACK) {
             present(VIEW_REPORT);
         } else if (cmd == ACT_DRILL && state == READY) {

@@ -124,7 +124,8 @@ static int layout_column(staff_layout_t *s, const score_step_t *group, int g,
         int step = written_step(group, i);
         int middle = staff_middle(s->clefs, p->upper);
         int alter = pitch_alter(group, i);
-        p->accidental = key_alter(s->fifths[!p->upper], step) == alter ? ACC_NONE : alter;
+        bool explicit_sign = group->courtesy & (1u << i);
+        p->accidental = !explicit_sign && key_alter(s->fifths[!p->upper], step) == alter ? ACC_NONE : alter;
         b->used |= p->upper ? STAFF_UPPER : STAFF_LOWER;
         if (abs(step - middle) >= 10) b->far = true;
         step -= 7 * (p->upper ? s->upper_mark.octaves : s->lower_mark.octaves);
@@ -213,7 +214,9 @@ static void arrange(const score_step_t *target, const score_step_t *played, bool
         // Very high or low solo notes need ledger space more than an
         // empty staff. Use both columns to decide, and never hide a note.
         bool wide = b.far || left->upper_mark.octaves || left->lower_mark.octaves;
-        unsigned visible = target->measure && wide ? b.used : STAFF_BOTH;
+        // Live monitor notes have neither a bar nor a beat. Pickups have a
+        // beat even though their measure number is zero.
+        unsigned visible = (target->measure || target->beat > 0) && wide ? b.used : STAFF_BOTH;
         int extra = 0;
         if (visible == STAFF_UPPER) {
             b.high = b.upper_bottom;
@@ -311,6 +314,7 @@ staff_comparison_t staff_compare_layout(const guide_view_t *v, bool plain)
             pair.matched |= 1u << i;
             if (v->target.flats & (1u << j)) actual.flats |= 1u << i;
             if (v->target.sharps & (1u << j)) actual.sharps |= 1u << i;
+            if (v->target.courtesy & (1u << j)) actual.courtesy |= 1u << i;
             upper = (v->target.upper & (1u << j)) != 0;
             break;
         }

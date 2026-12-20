@@ -6,7 +6,11 @@ from PIL import ImageFont
 root = Path(__file__).resolve().parents[1] / 'main'
 fonts = Path(sys.argv[1]) if len(sys.argv) > 1 else Path('/usr/share/fonts/opentype/noto')
 strings = ''.join((root / f).read_text() for f in ('panel.c', 'main.c'))
+# Keep imported Japanese titles readable without embedding a full CJK font.
+kana = ''.join(chr(c) for start, end in ((0x3041, 0x3096), (0x30a1, 0x30fe))
+               for c in range(start, end + 1))
 chars = sorted(set(''.join(chr(c) for c in range(32, 127)) +
+                   kana + '　〜～夢歌音楽曲練習夜空星花風春夏秋冬' +
                    '…·钢琴电子键盘鼓数码我的智能伴奏合成器电音控制雅马哈罗兰卡西欧珠江星海便携手卷无线适配' +
                    '晨光练习曲单双手版导入分声部五指小星欢乐颂左右车尔尼拜厄哈农巴赫肖邦贝多芬音阶和弦大调第条首上下行初级入门示例' +
                    ''.join(c for c in strings if '\u4e00' <= c <= '\u9fff')))

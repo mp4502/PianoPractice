@@ -4,7 +4,7 @@
   function engraver(canvas) {
     const b=document.createElement('canvas');b.width=200;b.height=200;
     const g=b.getContext('2d',{willReadFrequently:true}), out=canvas.getContext('2d');
-    const {pitchOf,accidentalFor}=root.InkScore;
+    const {pitchOf,accidentalFor,barName}=root.InkScore;
     let unfolded=false;
     const shiftOf=item=>unfolded?0:(item?.octaves||0);
     const middle=sign=>sign==='G'?34:22;
@@ -92,12 +92,13 @@
       }
       if(!full && [3,1.5,.75,.375].includes(d))dot(x+8,y-3);
     }
-    function group(x,mid,sign,item,focus,plain=false,fifths=0){
-      if(item?.rest){rest(x,mid,item.d,item.fullRest);return;}
+    const stemDown=(item,center)=>item.stem==='down'||(item.stem!=='up' && center<=0);
+    function group(x,mid,sign,item,focus,plain=false,fifths=0,inMeasure=false){
+      if(item?.rest){rest(x,mid+(item.restY||0),item.d,item.fullRest);return;}
       if(!item?.pitches?.length)return;
       const pitches=item.pitches.slice().sort((a,b)=>a.step-b.step);
       const bottom=yFor(mid,sign,pitches[0].step),top=yFor(mid,sign,pitches.at(-1).step);
-      const down=(top+bottom)/2<=mid;
+      const down=stemDown(item,(top+bottom)/2-mid);
       if(down)pitches.reverse();
       let previous=-999, flip=false,marked=null;
       const d=item.grace ? .5 : (item.d||1);
@@ -107,7 +108,7 @@
         flip=adj&&!flip;previous=p.step;
         const cx=flip?x+(down?-8:8):x;
         for(let k=24;k<=Math.abs(y-mid);k+=8)g.fillRect(cx-8,mid+Math.sign(y-mid)*k,17,1);
-        const acc=accidentalFor(p,fifths);
+        const acc=accidentalFor(p,fifths,inMeasure);
         if(acc!==null)accidental(Math.min(x,cx)-10,y,acc);
         head(cx,y,!plain && d>=2);
         if(!plain && (p.held||p.tieStart)) {
@@ -122,7 +123,7 @@
         if(!plain && [3,1.5,.75,.375].includes(d))dot(cx+9,y-((y-mid)%8===0?4:0));
         if(p.n===focus)marked={x:cx,y};
       }
-      if(!plain && d<4){
+      if(!plain && d<4 && item.stem!=='none'){
         const sx=x+(down?-4:4), a=down?top:bottom, end=down?bottom+22:top-22;
         line(sx,a,sx,end,1.5);
         const dir=down?-1:1;
@@ -152,6 +153,48 @@
     function shifted(item,octaves) {
       return item && octaves ? {...item,pitches:item.pitches.map(p=>({...p,step:p.step-7*octaves}))} : item;
     }
+    // A column is a time, not a chord. Each voice keeps its own stem,
+    // duration and rests. Construct display copies so that the guide can
+    // omit tie continuations without changing the page or the next take.
+    function writtenColumn(part,at,attacksOnly=false) {
+      const list=part.items.filter(item=>item.at===at && !item.hidden);
+      const source=list.find(item=>item.pitches.some(p=>!attacksOnly||!p.held));
+      const octaves=shiftOf(source);
+      const items=[];
+      for(const item of list) {
+        const pitches=attacksOnly?item.pitches.filter(p=>!p.held):item.pitches;
+        if(attacksOnly && !pitches.length && (source || !item.rest))continue;
+        const values=new Map();
+        for(const p of pitches){
+          const d=p.writtenDuration??item.d;
+          if(!values.has(d))values.set(d,[]);
+          values.get(d).push(p);
+        }
+        if(item.rest)values.set(item.d,[]);
+        for(const [d,heads] of values){
+          const g=shifted({...item,d,pitches:heads,stem:heads[0]?.stem||item.stem},octaves);
+          if(part.voices?.length>1 && !g.stem)g.stem=part.voices.indexOf(g.voice)%2?'down':'up';
+          items.push(g);
+        }
+      }
+      if(part.voices?.length>1 || items.length>1) {
+        const ys=items.flatMap(g=>g.pitches.map(p=>yFor(0,part.sign,p.step)));
+        for(const item of items) {
+          if(item.rest) {
+            item.restY=item.stem==='down' ? Math.max(16,...ys.map(y=>y+16)) : Math.min(-16,...ys.map(y=>y-16));
+          } else if(items.some(other=>other!==item && item.pitches.some(p=>other.pitches.some(q=>
+            Math.abs(p.step-q.step)===1 || (p.step===q.step && (p.n!==q.n || (item.d>=2)!==(other.d>=2))))))){
+            // Opposing stems can share a unison head, but seconds and
+            // different head shapes need space on either side of the beat.
+            item.dx=item.stem==='down'?-5:5;
+          }
+        }
+      }
+      return {items,octaves};
+    }
+    function drawVoices(items,sign,fifths,focus=null,inMeasure=false) {
+      for(const item of items)group(item.dx||0,0,sign,item,focus,false,fifths,inMeasure);
+    }
     function octaveLine(octaves,left,right,y) {
       if(!octaves)return;
       const above=octaves>0, number=Math.abs(octaves)===2?'15':'8';
@@ -178,12 +221,16 @@
           else {run={octaves,start:x,end:x};runs.push(run);}
         } else run=null;
         for(const item of items){
+          if(item?.restY) {
+            above=Math.max(above,12-item.restY);
+            below=Math.max(below,12+item.restY);
+          }
           if(!item?.pitches?.length)continue;
           const ys=item.pitches.map(p=>yFor(0,sign,p.step));
           const a=Math.min(...ys),b=Math.max(...ys);
           above=Math.max(above,12-a);below=Math.max(below,b+12);
           if(item.d<4){
-            if(a+b<=0)below=Math.max(below,b+24);
+            if(stemDown(item,a+b))below=Math.max(below,b+24);
             else above=Math.max(above,24-a);
           }
         }
@@ -210,28 +257,25 @@
         const width=Math.max(...l.parts.map(p=>keyWidth(p.fifths)));
         const cap=Math.min(1,60/(43+width));
         const min=Math.round(10+((meter?57:43)+width)*cap),span=176-min;
-        const columns=part.items.map(item=>{
-          const col=l.columns.indexOf(item.at);
+        const columns=l.columns.map((at,col)=>{
           const x=l.columns.length===1?115:Math.round(min+span*col/(l.columns.length-1));
-          const octaves=item.pitches.length?shiftOf(item):0;
-          return {x,octaves,items:[shifted(item,octaves)]};
-        });
+          return {x,...writtenColumn(part,at)};
+        }).filter(col=>col.items.length);
         const top=rows.length===1?28:100*j+4,bottom=rows.length===1?172:100*j+96;
         const row=fitRow(part.sign,columns,top,bottom,cap);
         positions.push(row);
-        if(!score.grand||!j)text(l.label+(l.first?'':'…'),9,top+9,12);
+        if(!score.grand||!j)text((l.pickup?'弱起':l.label)+(l.first?'':'…'),9,top+9,12);
         staff(row.mid,part.sign,meter?l:null,l.index===score.lines.length-1,row.scale,part.fifths);
-        for(const {x,items} of columns)drawColumn(x,row,()=>group(0,0,part.sign,items[0],null,false,part.fifths));
-        if(!part.items.length)rest(115,row.mid,4,true);
+        for(const {x,items} of columns)drawColumn(x,row,()=>drawVoices(items,part.sign,part.fifths,null,true));
       });
       if(score.grand && rows.length===2)g.fillRect(6,positions[0].mid,1,positions[1].mid-positions[0].mid);
-      finish('原谱，第 '+p.lines.map(l=>l.label).join('、')+' 小节。'+p.events.map(e=>e.notes.map(root.InkCompare.name).join('+')).join(' '));
+      finish('原谱，'+p.lines.map(barName).join('、')+'。'+p.events.map(e=>e.notes.map(root.InkCompare.name).join('+')).join(' '));
     }
     // Compare on a shared pitch scale, including the ledger lines of distant
     // mistakes. Only the current attack group is shown, so no duration is implied.
     function guideComparison(parts,{current,matched,pending,mistakes}) {
       const {written}=root.InkScore;
-      const target=current.pitches;
+      const target=current.pitches.filter((p,i,all)=>i===all.findIndex(q=>q.n===p.n && q.staff===p.staff));
       const waiting=target.filter(p=>pending.includes(p.n));
       const played=target.filter(p=>matched.includes(p.n));
       for(const n of mistakes) {
@@ -256,7 +300,7 @@
       }
       let rows=parts.map(({sign,items,fifths},i)=>{
         const lists=[target,played].map(list=>list.filter(p=>p.staff===i));
-        const octaves=lists[0].length ? shiftOf(items.find(g=>g.at===current.at)) : 0;
+        const octaves=lists[0].length ? shiftOf(items.find(g=>g.at===current.at && g.pitches.some(p=>!p.held))) : 0;
         const cols=lists.map(pitches=>column(shifted({pitches},octaves).pitches,sign,fifths));
         const ys=cols.flatMap(c=>c.notes.map(p=>p.y));
         const above=Math.max(28,...ys.map(y=>12-y)),below=Math.max(29,...ys.map(y=>12+y));
@@ -302,7 +346,7 @@
       text('应弹',60,187,15,'sans-serif',700,'center');
       g.fillStyle='white';text('实弹',153,187,15,'sans-serif',700,'center');
       const names=notes=>[...new Set(notes.slice().sort((a,b)=>a.n-b.n).map(written))].join('、');
-      finish('第 '+current.label+' 小节，第 '+current.beat+' 拍。左边应弹 '+names(target)+
+      finish(barName(current)+'，第 '+current.beat+' 拍。左边应弹 '+names(target)+
         '，右边实弹 '+names(played)+'，错音 '+names(played.filter(p=>!matched.includes(p.n)))+
         '，还差 '+names(waiting));
     }
@@ -311,27 +355,22 @@
       const {parts}=score.lines[current.line];
       paintBase();
       if(mistakes.length) return guideComparison(parts,session);
-      let rows=parts.map((part,i)=>{
-        const source=part.items.find(g=>g.at===current.at);
-        const pitches=current.pitches.filter(p=>p.staff===i);
-        const item=source ? {...source,pitches} : null;
-        return {sign:part.sign,fifths:part.fifths,item,octaves:pitches.length?shiftOf(item):0};
-      });
-      if(rows.some(r=>r.octaves))rows=rows.filter(r=>r.item?.pitches.length);
-      rows.forEach(({sign,item,octaves,fifths},i)=>{
+      let rows=parts.map(part=>({sign:part.sign,fifths:part.fifths,...writtenColumn(part,current.at,true)}));
+      if(rows.some(r=>r.octaves))rows=rows.filter(r=>r.items.some(item=>item.pitches.length));
+      rows.forEach(({sign,items,octaves,fifths},i)=>{
         const single=rows.length===1,top=single?8:i*100+3,bottom=single?192:i*100+97;
-        const note=shifted(item,octaves);
-        const row=fitRow(sign,[{x:109,octaves:0,items:[note]}],top+(octaves>0?20:0),
+        const row=fitRow(sign,[{x:109,octaves:0,items}],top+(octaves>0?20:0),
           bottom-(octaves<0?20:0),Math.min(single?1.65:1.27,80/(28+keyWidth(fifths))));
         octaveLine(octaves,57,164,octaves>0?top+7:bottom-21);
         staff(row.mid,sign,null,false,row.scale,fifths);
-        drawColumn(109,row,()=>group(0,0,sign,note,null,false,fifths));
-        if(note?.pitches.length && note.pitches.every(p=>matched.includes(p.n))){
+        drawColumn(109,row,()=>drawVoices(items,sign,fifths));
+        const pitches=items.flatMap(item=>item.pitches);
+        if(pitches.length && pitches.every(p=>matched.includes(p.n))){
           drawColumn(160,row,()=>{line(-6,0,-2,4,2.4);line(-2,4,6,-6,2.4);});
         }
       });
-      const notes=p=>current.pitches.filter(v=>p.includes(v.n)).map(root.InkScore.written).join('、');
-      finish('第 '+current.label+' 小节，第 '+current.beat+' 拍。应弹 '+notes(current.notes)+
+      const notes=keys=>keys.map(n=>root.InkScore.written(current.pitches.find(v=>v.n===n))).join('、');
+      finish(barName(current)+'，第 '+current.beat+' 拍。应弹 '+notes(current.notes)+
         (matched.length?'，已弹对 '+notes(matched):''));
     }
     function partOf(row,change) {
@@ -347,7 +386,7 @@
       const from=Math.max(0,Math.min(selected-2,sequence.length-5));
       const columns=sequence.slice(from,from+5);
       label('原谱',14);label('实弹',111);
-      text('第 '+l.label+' 小节',190,14,12,'"Noto Sans CJK SC",sans-serif',600,'right');
+      text(barName(l),190,14,12,'"Noto Sans CJK SC",sans-serif',600,'right');
       const tag=({wrong:'错音',miss:'漏音',extra:'多音'})[issue.type] ||
         ((issue.shift>0?'+':'')+issue.shift+' ms');
       text(tag,190,111,12,'"Noto Sans CJK SC",sans-serif',600,'right');
@@ -355,7 +394,7 @@
         const min=56+Math.round(.82*keyWidth(st.fifths));
         const x=columns.length===1?Math.max(114,min):Math.round(min+j*(175-min)/(columns.length-1));
         const original=r.a?.pitches.filter(p=>p.staff===hand)||[];
-        const source=r.a?st.items.find(g=>g.at===r.a.at):null;
+        const source=r.a?writtenColumn(st,r.a.at):{items:[],octaves:0};
         const played=[];
         for(const n of r.b?.notes||[]){
           const match=r.a?.pitches.find(p=>p.n===n);
@@ -363,10 +402,9 @@
           if((match?.staff??partOf(r,change||{}))!==hand)continue;
           played.push(match||pitchOf(n,st.fifths<0||original.some(q=>q.alter<0)));
         }
-        const octaves=shiftOf(source);
-        const item=source?{...source,pitches:original}:null;
-        const items=[shifted(item,octaves),shifted({pitches:played},octaves)];
-        return {x,octaves,items,highlight:r===target};
+        const {items:voices,octaves}=source;
+        const actual=shifted({pitches:played},octaves);
+        return {x,octaves,items:[...voices,actual],voices,actual,highlight:r===target};
       });
       // A shared scale and octave mark keep the performed interval visible.
       const top=fitRow(sign,pairs,20,91);
@@ -375,15 +413,16 @@
       staff(bottom.mid,sign,null,false,bottom.scale,st.fifths);
       g.fillRect(7,98,186,1);
       const timed=issue.shift!=null;
-      for(const {x,items:[item,played],highlight} of pairs){
+      for(const {x,voices,actual:played,highlight} of pairs){
+        const written=voices.flatMap(item=>item.pitches);
         drawColumn(x,top,()=>{
-          if(item)group(0,0,sign,item,highlight?(timed?item.pitches[0]?.n:issue.want):null,false,st.fifths);
-          if(highlight && issue.type==='extra' && !item)mark(0,0,true);
+          drawVoices(voices,sign,st.fifths,highlight?(timed?written.find(p=>!p.held)?.n:issue.want):null);
+          if(highlight && issue.type==='extra' && !voices.length)mark(0,0,true);
         });
         drawColumn(x,bottom,()=>{
           group(0,0,sign,played,highlight?(timed?played.pitches[0]?.n:issue.got):null,true,st.fifths);
           if(highlight && issue.type==='miss'){
-            const step=item?.pitches.find(p=>p.n===issue.want)?.step??middle(sign);
+            const step=written.find(p=>p.n===issue.want)?.step??middle(sign);
             mark(0,yFor(0,sign,step),true);
           }
         });

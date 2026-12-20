@@ -165,4 +165,31 @@ assert.equal(state().cursor,1);
 tap(172);
 assert.equal(state().want,255);
 assert.equal(state().got,61);
+// A zero measure is a valid location in the report. Drilling it must
+// stop before the first downbeat, even if the next pitch is identical.
+const pickup = Buffer.from(JSON.stringify({version:1,title:'Upbeat',bpm:96,measures:[
+  {number:0,time:[4,4],pickup:true,events:[
+    {beat:4,right:[67],left:[]},{beat:4.5,right:[69],left:[]}
+  ]},
+  {number:1,time:[4,4],events:[{beat:1,right:[69],left:[48]}]}
+]}));
+new Uint8Array(device.memory.buffer,device.input(),pickup.length).set(pickup);
+assert.equal(device.load(3,pickup.length),1);
+tap(169);
+device.press(67,0);
+device.press(70,300);
+device.press(48,600);
+device.press(69,605);
+tap(161);
+assert.equal(state().changes,1);
+tap(154);
+assert.equal(state().mode,'issue');
+assert.equal(state().want,69);
+tap(96);
+assert.equal(state().total,2);
+device.press(67,900);
+device.press(69,1200);
+assert.equal(state().mode,'finished');
+tap(29);
+assert.equal(state().mode,'issue');
 console.log('Embedded firmware preview ' + assets.version + ' passed');

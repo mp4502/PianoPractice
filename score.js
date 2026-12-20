@@ -6,6 +6,11 @@
   const one=(el,n)=>each(el,n)[0];
   const val=(el,n,f='')=>one(el,n)?.textContent.trim()||f;
   const durationValues=[4,3,2,1.5,1,.75,.5,.375,.25];
+  function writtenDuration(note,fallback) {
+    const type=val(note,'type'),dots=each(note,'dot').length;
+    const base={whole:4,half:2,quarter:1,eighth:.5,'16th':.25}[type];
+    return typeof base==='number' && dots<=1 ? base*(dots?1.5:1) : fallback;
+  }
   function pitchOf(n,flats=false) {
     const ix=(flats?[0,1,1,2,2,3,4,4,5,5,6,6]:[0,0,1,1,2,3,3,4,4,5,5,6])[n%12];
     return {n,step:(Math.floor(n/12)-1)*7+ix,alter:n%12-offsets[ix]};
@@ -13,14 +18,19 @@
   function written(p) {
     return chars[p.step%7]+(['♭','','♯'][p.alter+1])+Math.floor(p.step/7);
   }
+  const barName=({pickup,label,id})=>pickup?'弱起':'第 '+(label??id+1)+' 小节';
+  const barCount=(count,pickup)=>pickup?(count===1?'弱起':'弱起 + '+(count-1)+' 小节'):count+' 小节';
   // Fifths describe the printed key signature. A MusicXML pitch already
   // includes its alteration, so the signature must never transpose it.
   function keyAlter(fifths,step) {
     const order=fifths<0?'BEADGCF':'FCGDAEB';
     return order.indexOf(chars[step%7])<Math.abs(fifths) ? Math.sign(fifths) : 0;
   }
-  function accidentalFor(p,fifths=0) {
-    return p.natural || p.restate || p.alter!==keyAlter(fifths,p.step) ? p.alter : null;
+  function accidentalFor(p,fifths=0,inMeasure=false) {
+    // Only an isolated practice prompt needs to restate a sign already
+    // in effect. Explicit cautionary signs always belong on the page.
+    if(inMeasure && p.implied)return null;
+    return p.accidental || p.natural || p.restate || p.alter!==keyAlter(fifths,p.step) ? p.alter : null;
   }
   // Decide once for each staff of the complete measure, before splitting
   // into pages. The same key keeps its position through a chord and a solo.
@@ -72,6 +82,8 @@
     const grand=bars.some(bar=>bar.parts.length===2);
     for (const bar of bars) {
       for(const part of bar.parts) {
+        // Remember the full measure's voice order across a display page turn.
+        part.voices=[...new Set(part.items.map(g=>g.voice))];
         const shift=octaveShift(part.sign,part.items.flatMap(g=>g.pitches.filter(p=>!p.held)));
         for(const g of part.items)g.octaves??=shift;
       }
@@ -82,10 +94,19 @@
         let stop=start, width=0;
         while(stop<positions.length) {
           const at=positions[stop];
-          const dense=bar.parts.some(p=>p.items.some(g=>g.at===at && g.pitches.some(v=>accidentalFor(v,p.fifths)!==null)));
-          const w=dense?24:18;
+          const dense=bar.parts.some(p=>p.items.some(g=>g.at===at && g.pitches.some(v=>accidentalFor(v,p.fifths,true)!==null)));
+          const layered=bar.parts.some(part=>part.voices.length>1 &&
+            part.items.filter(g=>g.at===at && !g.hidden).length>1);
+          const w=(dense?24:18)+(layered?10:0);
           if(width+w>144 && stop>start)break;
           width+=w;stop++;
+        }
+        // Give a dense second half enough context. Avoid leaving a single
+        // isolated eighth on the next page when two voices need more room.
+        if(stop<positions.length && positions.length-stop<=2 && bar.parts.some(p=>p.voices.length>1)){
+          const middle=Math.ceil((start+positions.length)/2);
+          const split=positions.findIndex((at,i)=>i>=middle && i<=stop && Number.isInteger(at*bar.den/4));
+          stop=split<0?Math.min(middle,stop):split;
         }
         const columns=positions.slice(start,stop);
         const line={...bar,index:lines.length,columns,first:start===0,last:stop===positions.length,events:[],
@@ -93,11 +114,15 @@
         for(const at of columns) {
           const items=bar.parts.flatMap((p,staff)=>p.items.filter(g=>g.at===at).map(g=>({g,staff})));
           // A tie's stop has a written head, but it is not a fresh key press.
-          const notes=items.flatMap(({g,staff})=>g.pitches.filter(p=>!p.held).map(p=>({...p,staff})));
+          // Keep the distinct written voices even for a unison. Only the key
+          // set used by playback and the two matchers is unique per onset.
+          const notes=items.flatMap(({g,staff})=>g.pitches.filter(p=>!p.held).map(p=>({...p,staff,voice:g.voice})));
           if(!notes.length)continue;
           const anchor=items[0].g.anchor;
-          const event={line:line.index,bar:bar.id,label:bar.label,at,beat:1+(anchor??at)*bar.den/4,time:bar.start+at,
+          const beat=1+((bar.pickupOffset||0)+(anchor??at))*bar.den/4;
+          const event={line:line.index,bar:bar.id,label:bar.label,at,beat,time:bar.start+at,
                        pitches:notes,notes:sorted(notes.map(v=>v.n))};
+          if(bar.pickup)event.pickup=true;
           if(anchor!==undefined)event.grace=true;
           events.push(event);line.events.push(event);
         }
@@ -120,13 +145,18 @@
     if(!items.some(g=>g.grace))return;
     const anchors=sorted(items.map(g=>g.at));
     for(const at of anchors) {
-      const runs=groups.map(list=>list.filter(g=>g.grace && g.at===at));
-      const count=Math.max(...runs.map(run=>run.length));
+      const runs=new Map();
+      for(const g of items)if(g.grace && g.at===at) {
+        const key=g.staff+'/'+g.voice;
+        if(!runs.has(key))runs.set(key,[]);
+        runs.get(key).push(g);
+      }
+      const count=Math.max(0,...Array.from(runs.values(),run=>run.length));
       if(count) {
         const main=items.some(g=>g.at===at && !g.grace && g.pitches.some(p=>!p.held));
         if(!main)invalid('的倚音后没有对应的主音。');
         const spacing=Math.min(1/8,(at-previous)/(count+1));
-        for(const run of runs)run.forEach((g,i)=>{
+        for(const run of runs.values())run.forEach((g,i)=>{
           g.anchor=at;
           g.at=at-(run.length-i)*spacing;
         });
@@ -204,12 +234,16 @@
           const grace=!!one(e,'grace');
           if(grace && (rest||one(e,'duration')))invalid('的倚音格式不支持。');
           if(!grace && (!Number.isFinite(d)||d<=0||d>64||(!fullRest && !durationValues.includes(d))))invalid('有不支持的音符时值。');
+          const chord=one(e,'chord'),voice=val(e,'voice',chord && prior ? prior.voice : '1');
           let item;
-          if(one(e,'chord')) {
-            if(!prior || prior.staff!==staff || prior.d!==d || prior.rest || rest)invalid('和弦声部或时值过于复杂。');
+          if(chord) {
+            if(!prior || prior.staff!==staff || prior.voice!==voice || prior.grace!==grace ||
+               d>prior.d || prior.rest || rest)invalid('和弦声部或时值不一致。');
             item=prior;
           } else {
-            item={at,d,staff,pitches:[],rest:!!rest,fullRest,grace};groups[staff].push(item);
+            item={at,d,staff,voice,stem:val(e,'stem'),pitches:[],rest:!!rest,fullRest,grace};
+            if(rest && e.getAttribute('print-object')==='no')item.hidden=true;
+            groups[staff].push(item);
             at+=d;end=Math.max(end,at);prior=item;
           }
           if(!rest){
@@ -220,10 +254,20 @@
             // original staff and absolute MIDI pitch for all 88 piano keys.
             const label=chars[ix]+['♭','','♯'][alt+1]+oct;
             if(n<21 || n>108)invalid('的 '+label+'（MIDI '+n+'）超出钢琴音域 A0–C8。');
-            const pch={n,step,alter:alt,natural:val(e,'accidental')==='natural' && alt===0};
+            const accidental=val(e,'accidental');
+            const pch={n,step,alter:alt,natural:accidental==='natural' && alt===0};
+            if(accidental)pch.accidental=accidental;
+            // A shorter chord member shares its onset with the first note.
+            // Its sound length and printed value may differ (e.g. a dotted
+            // head played shorter). Neither advances the part cursor.
+            if(chord && d!==item.d) {
+              pch.duration=d;
+              pch.writtenDuration=writtenDuration(e,d);
+              pch.stem=val(e,'stem',item.stem);
+            }
             const types=new Set([...each(e,'tie'),...each(one(e,'notations'),'tied')].map(t=>t.getAttribute('type')));
             if(types.size) {
-              const key=staff+'/'+val(e,'voice','1')+'/'+n;
+              const key=staff+'/'+voice+'/'+n;
               if(grace)invalid('有带延音线的倚音，请先简化。');
               if(types.has('stop')||types.has('continue')) {
                 if(!ties.has(key)||Math.abs(ties.get(key)-(clock+item.at))>1e-5)
@@ -242,22 +286,36 @@
       }
       placeGraces(groups,lastPosition-clock,invalid);
       const parts=groups.slice(0,staves).map((items,h)=>{
-        let last=0;const state=new Map();
+        // A backup rewinds the part cursor. Each voice has its own duration
+        // and ties, while the accidental context belongs to the entire staff.
+        const ends=new Map(),state=new Map();
         for(const g of items.sort((a,b)=>a.at-b.at)) {
-          if(!g.grace && g.at<last) invalid('同一谱表有独立复调声部。请先拆分左右手。');
+          if(!g.grace && g.at<(ends.get(g.voice)??0)-1e-6)
+            invalid('同一谱表的声部 '+g.voice+' 内有重叠的音符。');
           if(g.pitches.length>5)invalid('同一谱表的和弦超过 5 个音。');
           for(const p of g.pitches){
+            if(!p.accidental && state.get(p.step)===p.alter && p.alter!==keyAlter(fifths[h],p.step))p.implied=true;
             p.natural ||= !!state.get(p.step)&&!p.alter;
             if(state.has(p.step) && state.get(p.step)!==p.alter)p.restate=true;
             state.set(p.step,p.alter);
           }
-          if(!g.grace)last=g.at+g.d;
+          if(!g.grace)ends.set(g.voice,g.at+g.d);
           lastPosition=Math.max(lastPosition,clock+g.at);
         }
         return {sign:clefs[h],fifths:fifths[h],items};
       });
-      bars.push({id:bars.length,label,start:clock,num,den,parts});
+      bars.push({id:bars.length,label,start:clock,num,den,parts,duration:end,implicit:m.getAttribute('implicit')});
       clock+=end||num*4/den;
+    }
+    // The pickup occupies the tail of its written meter, without introducing
+    // silence into playback. An unmarked short excerpt alone is ambiguous.
+    const [first,next]=bars;
+    if(first && first.duration>0 && first.duration<first.num*4/first.den &&
+        (first.implicit==='yes' || first.label==='0' ||
+         (first.implicit!=='no' && next && next.num===first.num && next.den===first.den &&
+          next.duration===first.num*4/first.den))) {
+      first.pickup=true;
+      first.pickupOffset=first.num*4/first.den-first.duration;
     }
     applyOctaves(bars,marks);
     return makeScore(title,bars,bpm||80);
@@ -327,19 +385,25 @@
     const bpm=score.tempo,measures=[];
     if(!Number.isInteger(bpm)||bpm<20||bpm>300)throw Error('曲谱速度应为 20 到 300 BPM 的整数。');
     // A dense measure may span several display lines. Keep even all-rest measures.
-    for(const {id,num,den,parts} of score.lines){
+    const first=score.lines[0];
+    // Retain both common numbering conventions (0,1,… or 1,2,…) even
+    // when the upbeat is split over multiple display lines.
+    const fromZero=first?.pickup && (first.label==='0' || score.lines.find(l=>l.id===1)?.label==='1');
+    for(const line of score.lines){
+      const {id,num,den,parts}=line;
       if(measures[id])continue;
       if(id!==measures.length || id>=1500)throw Error('请截取不超过 1500 小节的片段。');
       if(!Number.isInteger(num)||num<1||num>32||![1,2,4,8,16,32].includes(den))
-        throw Error('第 '+(id+1)+' 小节的拍号不支持导出。');
-      const bar={number:id+1,time:[num,den],events:[]};
+        throw Error(barName(line)+'的拍号不支持导出。');
+      const bar={number:fromZero?id:id+1,time:[num,den],events:[]};
+      if(line.pickup)bar.pickup=true;
       // Omitted metadata means the conventional G/F pair and no sharps
       // or flats. Each measure is self-contained, also for a one-bar drill.
       const [top,bottom]=parts.length===1 && parts[0].sign==='F' ? [null,parts[0]] : parts;
       const clefs=(top?.sign||'G')+(bottom?.sign||'F');
       const keys=[top?.fifths??0,bottom?.fifths??0];
       if(!/^[GF]{2}$/.test(clefs)||keys.some(n=>!Number.isInteger(n)||Math.abs(n)>7))
-        throw Error('第 '+(id+1)+' 小节的谱号或调号无效。');
+        throw Error(barName(line)+'的谱号或调号无效。');
       if(clefs!=='GF')bar.clefs=clefs;
       if(keys.some(Boolean))bar.fifths=keys;
       measures.push(bar);
@@ -347,18 +411,19 @@
     if(!score.events.length)throw Error('乐谱里没有可弹奏的音。');
     for(const {bar,line,at,beat,pitches,grace} of score.events){
       const {events}=measures[bar],{parts}=score.lines[line];
+      const where=barName(score.lines[line]);
       const prior=events.at(-1);
       if(events.length>=256||!Number.isFinite(beat)||beat<1||
           (prior && (prior.grace ? beat!==prior.beat : beat<=prior.beat)))
-        throw Error('第 '+(bar+1)+' 小节的音组过多或拍点无效。');
+        throw Error(where+'的音组过多或拍点无效。');
       const bassOnly=parts.length===1&&parts[0].sign==='F';
       const right=[],left=[];
       for(const {staff,n} of pitches){
-        if(!Number.isInteger(n)||n<21||n>108)throw Error('第 '+(bar+1)+' 小节的音高超出钢琴范围。');
+        if(!Number.isInteger(n)||n<21||n>108)throw Error(where+'的音高超出钢琴范围。');
         (bassOnly||staff===1?left:right).push(n);
       }
-      if(!pitches.length||right.length>5||left.length>5)throw Error('第 '+(bar+1)+' 小节的和弦不支持导出。');
       const event={beat,right:sorted(right),left:sorted(left)};
+      if(!pitches.length||event.right.length>5||event.left.length>5)throw Error(where+'的和弦不支持导出。');
       // The card merges a unison and prefers the upper spelling. Include
       // a spelling string only if MIDI's default sharp names would differ.
       const names=sorted([...right,...left]).map(n=>
@@ -366,6 +431,13 @@
       if(names.some(p=>p.alter!=null && p.alter!==pitchOf(p.n).alter)) {
         event.spell=names.map(p=>['b','n','#'][(p.alter??pitchOf(p.n).alter)+1]).join('');
       }
+      // Keep explicitly printed reminders even when the key signature
+      // would give the same pitch. Bits refer to the sorted, unique keys.
+      let courtesy=0;
+      names.forEach((p,i)=>{
+        if(p.accidental && p.alter===keyAlter(parts[p.staff].fifths??0,p.step))courtesy|=1<<i;
+      });
+      if(courtesy)event.courtesy=courtesy;
       // A zero pair is significant when the original deliberately keeps
       // ledger lines. Do not let an unrelated wrong key change the notation.
       const octaves=[0,0];
@@ -373,7 +445,7 @@
       for(const [i,part] of parts.entries()) {
         const notes=pitches.filter(p=>p.staff===i);
         if(!notes.length)continue;
-        octaves[bassOnly?1:i]=part.items?.find(g=>g.at===at)?.octaves??0;
+        octaves[bassOnly?1:i]=part.items?.find(g=>g.at===at && g.pitches.some(p=>!p.held))?.octaves??0;
         wouldShift ||= !!octaveShift(part.sign,notes);
       }
       if(wouldShift||octaves.some(Boolean))event.octaves=octaves;
@@ -396,6 +468,6 @@
     });
     return {...makeScore('晨光练习曲',bars,80),arrangement:grand?'双手版':'单手版'};
   }
-  root.InkScore={readXml,readFile,demo,pitchOf,written,keyAlter,accidentalFor,exportCard,cardFilename};
+  root.InkScore={readXml,readFile,demo,pitchOf,written,keyAlter,accidentalFor,exportCard,cardFilename,barName,barCount};
   if(typeof module!=='undefined' && module.exports)module.exports=root.InkScore;
 })(globalThis);

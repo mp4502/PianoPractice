@@ -186,12 +186,12 @@ static void test_catalog(void)
     check_frame(&v);
     v.kind = VIEW_CATALOG;
     v.visible = 3;
-    v.scores[0] = (card_score_t){"晨光练习曲 单手版", 80, 4, 16};
-    v.scores[1] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
+    v.scores[0] = (card_score_t){.title="晨光练习曲 单手版", .bpm=80, .measures=4, .groups=16};
+    v.scores[1] = (card_score_t){.title="晨光练习曲 双手版", .bpm=80, .measures=4, .groups=16};
     check_frame(&v);
     assert(panel_tap(&v, 120, 78) == 1 && panel_tap(&v, 170, 175) == ACT_NEXT);
     v.page = 1;
-    v.scores[0] = (card_score_t){"五指练习", 60, 2, 8};
+    v.scores[0] = (card_score_t){.title="五指练习", .bpm=60, .measures=2, .groups=8};
     check_frame(&v);
     v.page = 0;
     v.skipped = 1;
@@ -200,8 +200,18 @@ static void test_catalog(void)
     assert(panel_tap(&v, 180, 177) == ACT_CATALOG);
     v.truncated = true;
     v.visible = 32;
-    v.scores[0] = (card_score_t){"A very long piece title that must be shortened", 300, 1500, 12345};
+    v.scores[0] = (card_score_t){.title="A very long piece title that must be shortened", .bpm=300, .measures=1500, .groups=12345};
     check_frame(&v);
+    // Different kana titles must not both render as question marks.
+    uint8_t a[PANEL_BYTES], b[PANEL_BYTES];
+    v.scores[0] = (card_score_t){.title="そら", .pickup=true, .bpm=84, .measures=3, .groups=9};
+    panel_render(&v,a);
+    strcpy(v.scores[0].title,"??");
+    panel_render(&v,b);
+    assert(memcmp(a,b,sizeof(a)));
+    strcpy(v.scores[0].title,"ソラ");
+    panel_render(&v,a);
+    assert(memcmp(a,b,sizeof(a)));
     v = (panel_view_t){.kind = VIEW_CATALOG};
     for (int status = CATALOG_NO_CARD; status <= CATALOG_IO_ERROR; ++status) {
         v.catalog_status = status;
@@ -213,7 +223,7 @@ static void test_catalog(void)
 static void test_lesson(void)
 {
     panel_view_t v = {.kind = VIEW_LESSON};
-    v.scores[0] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
+    v.scores[0] = (card_score_t){.title="晨光练习曲 双手版", .bpm=80, .measures=4, .groups=16};
     v.guide = (guide_view_t){.total = 16,
         .target = {.measure = 1, .beat = 1, .notes = {48,60}, .upper = 2, .count = 2}};
     assert(panel_tap(&v, 120, 176) == ACT_CHOOSE_DEVICE);
@@ -292,7 +302,7 @@ static void test_flow(void)
     assert(panel_tap(&v, 11, 188) == ACT_BACK);
     assert(panel_tap(&v, 105, 180) == ACT_START);
     assert(panel_tap(&v, 170, 171) == ACT_FLOW);
-    v.scores[0] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
+    v.scores[0] = (card_score_t){.title="晨光练习曲 双手版", .bpm=80, .measures=4, .groups=16};
     v.kind = VIEW_FLOW;
     assert(panel_tap(&v, 53, 180) == ACT_BACK && panel_tap(&v, 75, 171) == ACT_END);
     assert(panel_tap(&v, 54, 131) == ACT_NONE);
@@ -484,6 +494,15 @@ static void test_source_notation(void)
     assert(c.expected.pitch[0].y==c.actual.pitch[0].y);
     assert(c.expected.pitch[0].accidental==ACC_NONE && c.actual.pitch[0].accidental==ACC_NATURAL);
     check_frame(&v);
+    step->courtesy=1;
+    assert(staff_target_layout(step,false).pitch[0].accidental==ACC_SHARP);
+    v.guide.matched=1;
+    c=staff_compare_layout(&v.guide,false);
+    assert(c.expected.pitch[0].accidental==ACC_SHARP && c.actual.pitch[1].accidental==ACC_SHARP);
+    v.guide.matched=0;
+    *step=(score_step_t){.measure=0,.beat=4.5f,.count=1,.notes={88},.upper=1,.courtesy=1};
+    assert(staff_target_layout(step,false).visible==STAFF_UPPER);
+    assert(staff_target_layout(step,false).pitch[0].accidental==ACC_NATURAL);
     *step=(score_step_t){.measure=3,.count=1,.notes={88},.upper=1,.planned=true};
     assert(staff_target_layout(step,false).upper_mark.octaves==0);
     *step=(score_step_t){.measure=4,.count=1,.notes={70},.upper=1,.flats=1};

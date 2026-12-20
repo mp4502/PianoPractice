@@ -272,6 +272,25 @@ static void card_icon(int x, int y)
     box(x + 3, y + 14, 14, 6, false);
 }
 
+static const char *measure_name(char buf[24], uint16_t measure)
+{
+    if (!measure) return "弱起";
+    snprintf(buf, 24, "第 %u 小节", (unsigned)measure);
+    return buf;
+}
+
+static void score_info(char buf[64], const card_score_t *score)
+{
+    if (score->pickup) {
+        char bars[24] = "弱起";
+        if (score->measures > 1) snprintf(bars, sizeof(bars), "弱起+%u小节", (unsigned)score->measures-1);
+        snprintf(buf, 64, "%s %u组 %uBPM", bars, (unsigned)score->groups, (unsigned)score->bpm);
+    } else {
+        snprintf(buf, 64, score->groups > 999 ? "%u小节 %u组 %uBPM" : "%u 小节  %u 组  %u BPM",
+                 (unsigned)score->measures, (unsigned)score->groups, (unsigned)score->bpm);
+    }
+}
+
 static void catalog_screen(const panel_view_t *v)
 {
     card_icon(6, 6);
@@ -320,8 +339,7 @@ static void catalog_screen(const panel_view_t *v)
         label(36, y+17, 149, score->title, false, false, true);
         stroke(187, y+11, 193, y+17, true);
         stroke(193, y+17, 187, y+23, true);
-        snprintf(info, sizeof(info), score->groups > 999 ? "%u小节 %u组 %uBPM" : "%u 小节  %u 组  %u BPM",
-                 (unsigned)score->measures, (unsigned)score->groups, (unsigned)score->bpm);
+        score_info(info, score);
         label(6, y+41, 188, info, true, true, true);
     }
     unsigned pages = page_count(v);
@@ -363,7 +381,7 @@ static void transfer_screen(const panel_view_t *v)
 static void lesson_screen(const panel_view_t *v)
 {
     const guide_view_t *g = &v->guide;
-    char detail[64];
+    char detail[64], bar[24];
     card_icon(6, 6);
     const char *heading = v->drill ? "小节重练" :
                           v->kind == VIEW_LESSON && !v->paused ? "练习方式" : "逐音练习";
@@ -384,7 +402,7 @@ static void lesson_screen(const panel_view_t *v)
             snprintf(detail, sizeof(detail), "%u 组有错音  共 %u 次",
                      (unsigned)g->error_groups, (unsigned)g->errors);
             note(106, detail);
-            snprintf(detail, sizeof(detail), "首次错在第 %u 小节", g->first_error_measure);
+            snprintf(detail, sizeof(detail), "首次错在%s", measure_name(bar,g->first_error_measure));
             note(130, detail);
         } else {
             note(119, v->scores[0].title);
@@ -406,11 +424,10 @@ static void lesson_screen(const panel_view_t *v)
           true, true, false);
     title(65, song->title);
     if (v->paused) {
-        snprintf(detail, sizeof(detail), "第 %u 小节   %u / %u 组", g->target.measure,
+        snprintf(detail, sizeof(detail), "%s   %u / %u 组", measure_name(bar,g->target.measure),
                  (unsigned)g->index+1, (unsigned)g->total);
     } else {
-        snprintf(detail, sizeof(detail), "%u 小节  %u 组  %u BPM",
-                 song->measures, (unsigned)song->groups, song->bpm);
+        score_info(detail, song);
     }
     note(96, detail);
     if (!v->connected) {
@@ -454,7 +471,8 @@ static void flow_screen(const panel_view_t *v)
               false, true, true);
         snprintf(text, sizeof(text), "%u / %u", (unsigned)v->flow.cursor+1, count);
         label(123, 17, 76, text, true, true, true);
-        snprintf(text, sizeof(text), "第 %u 小节  第 %.4g 拍%s%s", v->flow.measure, (double)v->flow.beat,
+        char bar[24];
+        snprintf(text, sizeof(text), "%s  第 %.4g 拍%s%s", measure_name(bar,v->flow.measure), (double)v->flow.beat,
                  v->flow.grace ? "倚音" : "", e->position < 0 ? "前" : e->position > 0 ? "后" : "");
         note(58, text);
         box(99, 77, 1, 60, true);
@@ -580,8 +598,7 @@ static void guide_screen(const panel_view_t *v)
         rounded(55, 3, 90, 24, 6, true);
         label(55, 15, 90, status, false, true, false);
     } else {
-        snprintf(status, sizeof(status), "第 %u 小节", g->target.measure);
-        label(53, 15, 94, status, g->target.measure > 99, true, true);
+        label(53, 15, 94, measure_name(status,g->target.measure), g->target.measure > 99, true, true);
     }
     rounded(150, 3, 46, 24, 6, true);
     label(150, 15, 46, "纯谱", true, true, false);

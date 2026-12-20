@@ -19,7 +19,7 @@ static lesson_t *piece(unsigned groups)
 static void issue(flow_t *f, unsigned index, unsigned group, int pos, int want, int got)
 {
     flow_view_t view = flow_view(f, index);
-    assert(view.cursor == index && view.issue.group == group && view.issue.position == pos);
+    assert(view.has_issue && view.cursor == index && view.issue.group == group && view.issue.position == pos);
     assert(view.issue.want == want && view.issue.got == got);
 }
 
@@ -40,8 +40,34 @@ static void position_and_counts(void)
     issue(f,2,3,0,63,FLOW_NO_NOTE);
     issue(f,3,5,1,FLOW_NO_NOTE,21);
     assert(flow_view(f,2).measure == 2 && flow_view(f,2).beat == 2);
-    assert(flow_view(f,4).measure == 0);
+    assert(!flow_view(f,4).has_issue);
     flow_free(f);
+}
+
+static void pickup_and_drill(void)
+{
+    lesson_t *song = piece(3);
+    song->steps[0].measure = song->steps[1].measure = 0;
+    song->steps[0].beat = 4;
+    song->steps[1].beat = 4.5f;
+    song->steps[2].measure = 1;
+    flow_t *f;
+    assert(flow_begin(song,&f) == FLOW_OK);
+    assert(flow_press(f,60,0) == FLOW_OK);
+    assert(flow_press(f,63,250) == FLOW_OK);
+    assert(flow_press(f,62,500) == FLOW_OK);
+    assert(flow_compare(f) == FLOW_OK);
+    flow_view_t v = flow_view(f,0);
+    assert(v.has_issue && v.measure == 0 && v.beat == 4.5f);
+    assert(!flow_view(f,1).has_issue && v.summary.wrong == 1);
+    guide_t drill;
+    assert(guide_measure(&drill,song,v.issue.group));
+    assert(drill.first == 0 && drill.view.total == 2);
+    assert(guide_press(&drill,59) && drill.view.errors == 1 && drill.view.first_error_measure == 0);
+    assert(guide_press(&drill,60) && guide_press(&drill,61) && drill.view.index == 2);
+    assert(guide_measure(&drill,song,2) && drill.first == 2 && drill.view.total == 1);
+    flow_free(f);
+    free(song);
 }
 
 static void grace_and_drill(void)
@@ -216,6 +242,7 @@ int main(int argc, char **argv)
         return 0;
     }
     position_and_counts();
+    pickup_and_drill();
     grace_and_drill();
     chords();
     limits();

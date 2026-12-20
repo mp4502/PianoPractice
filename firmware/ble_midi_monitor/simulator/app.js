@@ -28,15 +28,17 @@
   device._initialize();
   el('version').textContent = assets.version;
 
+  const barName = bar => InkScore.barName({label:bar,pickup:bar===0});
+
   function install(slot, data) {
     if (data.length > 512*1024) throw Error('转换后的曲谱超过 512 KiB，请先分段。');
     const doc = JSON.parse(decode.decode(data));
     new Uint8Array(device.memory.buffer, device.input(), data.length).set(data);
     if (!device.load(slot, data.length)) throw Error('固件无法读取这份曲谱，请用谱架重新导出。');
     const steps = doc.measures.flatMap(m => m.events.map(e => ({
-      bar: m.number, beat:e.beat, grace:!!e.grace, spell:e.spell, notes: InkCompare.sorted([...e.left, ...e.right])
+      bar:m.pickup ? 0 : m.number, beat:e.beat, grace:!!e.grace, spell:e.spell, notes: InkCompare.sorted([...e.left, ...e.right])
     })));
-    songs[slot] = {title:doc.title, bpm:doc.bpm, measures:doc.measures.length, steps};
+    songs[slot] = {title:doc.title, bpm:doc.bpm, measures:doc.measures.length, pickup:doc.measures[0].pickup, steps};
     const option = new Option(doc.title, String(slot));
     if (el('song').options[slot]) el('song').options[slot] = option;
     else el('song').append(option);
@@ -177,12 +179,12 @@
     if (ref.dataset.song !== String(current.song)) {
       ref.dataset.song = current.song;
       ref.replaceChildren();
-      let bar = 0, notes;
+      let bar, notes;
       for (const step of song.steps.slice(0,80)) {
         if (step.bar !== bar) {
           bar = step.bar;
           const row = document.createElement('div'), hint = document.createElement('span');
-          hint.textContent = '第 ' + bar + ' 小节';
+          hint.textContent = barName(bar);
           notes = document.createElement('b');
           row.append(hint,notes);
           ref.append(row);
@@ -237,7 +239,7 @@
     current = next;
     const s = current, song = songs[s.song], g = song.steps[s.at];
     el('song').value = String(s.song);
-    el('info').textContent = song.measures + ' 小节　' + song.steps.length + ' 音组　' + song.bpm + ' BPM';
+    el('info').textContent = InkScore.barCount(song.measures,song.pickup) + '　' + song.steps.length + ' 音组　' + song.bpm + ' BPM';
     el('menu').hidden = s.mode === 'lesson';
     el('ref').hidden = true;
     el('actions').replaceChildren();
@@ -280,7 +282,7 @@
       const hint = s.mistakes.length ?
         '左边是原谱，右边是实弹。'+(accepted.length ? '空心的 '+accepted.map(spell).join('、')+' 已弹对，' : '')+
           '错音是 '+s.mistakes.map(name).join('、')+'。' :
-        '第 '+g.bar+' 小节，第 '+g.beat+' 拍'+(g.grace ? '前的倚音，弹完再按主音。' :
+        barName(g.bar)+'，第 '+g.beat+' 拍'+(g.grace ? '前的倚音，弹完再按主音。' :
           '。'+(s.matched ? '空心符头表示已经弹对。' : tip));
       describe(label, (s.matched ? '还差 ' : g.grace ? '倚音 ' : '应弹 ') + remaining.map(spell).join('  '), hint);
       if (s.mistakes.length) {
@@ -301,7 +303,7 @@
       }
       action('暂停', () => { if (s.plain) tap(100,80); tap(18,15); }, 'link');
     } else if (s.mode === 'paused') {
-      describe('已暂停', '第 '+g.bar+' 小节', '本轮弹错 '+s.errors+' 次。继续后保留本组已经弹对的音。');
+      describe('已暂停', barName(g.bar), '本轮弹错 '+s.errors+' 次。继续后保留本组已经弹对的音。');
       action('继续', () => tap(164), 'main');
       action('重来', () => tap(94));
       if (s.drill) action('返回复盘', () => tap(32), 'link');
@@ -328,7 +330,7 @@
       const where = song.steps[s.group];
       const issue = s.want === 255 ? '多弹了 '+name(s.got) : s.got === 255 ? '漏弹了 '+pitchLabel(where,s.want) :
                     '应弹 '+pitchLabel(where,s.want)+'，实弹 '+name(s.got);
-      describe('第 '+(s.cursor+1)+' / '+s.changes+' 处', issue, '第 '+where.bar+' 小节，第 '+where.beat+
+      describe('第 '+(s.cursor+1)+' / '+s.changes+' 处', issue, barName(where.bar)+'，第 '+where.beat+
         ' 拍'+(where.grace ? '倚音' : '')+(s.position < 0 ? '前' : s.position > 0 ? '后' : '')+'。重练时只检查本小节，原复盘会保留。');
       action('练本节', () => tap(s.changes===1 ? 163 : 94), 'main');
       if (s.changes > 1) action('下一处', () => tap(169));

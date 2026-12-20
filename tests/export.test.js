@@ -64,6 +64,21 @@ test('titles and FAT filenames fit their UTF-8 limits without partial characters
   assert.equal(cardFilename(score),'_CoN.json');
 });
 
+test('a pickup spanning pages keeps original bar numbers and deduplicates unisons before the five-key limit',()=>{
+  const s=demo(),[first,second]=s.lines;
+  const line={...first,pickup:true,label:'0'};
+  const pitches=[60,61,62,63,64,64].map((n,i)=>({n,voice:i===5?'2':'1',staff:0}));
+  const events=[{...s.events[0],beat:4,pitches},{...s.events[1],beat:4.5,line:1},
+    {...s.events[4],line:2}];
+  const data=card({...s,lines:[line,line,{...second,label:'1'}],events});
+  assert.deepEqual(data.measures.map(m=>m.number),[0,1]);
+  assert.equal(data.measures[0].pickup,true);
+  assert.equal(data.measures[1].pickup,undefined);
+  assert.deepEqual(data.measures[0].events.map(e=>e.beat),[4,4.5]);
+  assert.deepEqual(data.measures[0].events[0].right,[60,61,62,63,64]);
+  assert.equal(pitches.length,6);
+});
+
 test('invalid event groups, tempo, meter and beat order fail before download',()=>{
   const score=demo();
   assert.throws(()=>exportCard({...score,tempo:12}),/BPM/);

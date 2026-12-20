@@ -254,6 +254,7 @@ flow_view_t flow_view(const flow_t *f, uint32_t cursor)
 {
     flow_view_t v = {.summary = f->summary};
     if (cursor < v.summary.wrong + v.summary.missing + v.summary.extra) {
+        v.has_issue = true;
         v.cursor = cursor;
         v.issue = f->issues[cursor];
         const score_step_t *step = &f->steps[v.issue.group];

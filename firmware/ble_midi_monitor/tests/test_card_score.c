@@ -7,6 +7,7 @@
 #define START "{\"version\":1,\"title\":\"示例\",\"bpm\":80,\"measures\":["
 #define BAR "{\"number\":1,\"time\":[4,4],\"events\":["
 #define CHORD "{\"beat\":1,\"left\":[48],\"right\":[60,64]}"
+#define UPBEAT "{\"beat\":4.5,\"left\":[],\"right\":[74]}"
 #define GRACE "{\"grace\":true,\"right\":[95],\"beat\":1,\"left\":[]}"
 #define END "]}]}"
 #define GOOD START BAR CHORD END
@@ -24,8 +25,33 @@ static bool read_text(const char *json, size_t n, size_t padding)
     return ok;
 }
 
+static void check_pickup(void)
+{
+    // The marker, number and meter can all follow the events. A second
+    // convention numbers the pickup itself as 1, then continues with 2.
+    const char *zero = START "{\"events\":[" UPBEAT "],\"pickup\":true,\"time\":[4,4],\"number\":0},"
+        BAR CHORD END;
+    const char *one = START BAR UPBEAT "],\"pickup\":true},"
+        "{\"number\":2,\"time\":[4,4],\"events\":[" CHORD END;
+    for (int number=0; number<=1; ++number) {
+        const char *doc = number ? one : zero;
+        card_score_t info;
+        assert(card_score_validate((const uint8_t *)doc,strlen(doc),&info));
+        assert(info.pickup && info.measures == 2 && info.groups == 2);
+        FILE *file = tmpfile();
+        assert(file && fputs(doc,file)>=0);
+        rewind(file);
+        score_step_t steps[2];
+        assert(card_score_decode(file,&info,steps,2));
+        assert(info.pickup && steps[0].measure == 0 && steps[0].beat == 4.5f);
+        assert(steps[1].measure == number+1 && steps[1].beat == 1);
+        assert(!fclose(file));
+    }
+}
+
 int main(void)
 {
+    check_pickup();
     // A run of unmetered grace attacks and its main chord share one beat.
     const char *graces = START BAR GRACE "," GRACE "," CHORD END;
     assert(read_text(graces, strlen(graces), 0));
@@ -41,7 +67,7 @@ int main(void)
     // Optional notation metadata can precede or follow notes. Cb4 and
     // B#4 must resolve to different staff steps than B3 and C5.
     const char *written = START BAR
-        "{\"octaves\":[1,-1],\"spell\":\"bb#\",\"beat\":1,\"left\":[59],\"right\":[72,70]}"
+        "{\"courtesy\":2,\"octaves\":[1,-1],\"spell\":\"bb#\",\"beat\":1,\"left\":[59],\"right\":[72,70]}"
         "],\"clefs\":\"GG\",\"fifths\":[-2,3]}]}";
     FILE *notes = tmpfile();
     assert(notes && fputs(written, notes) >= 0);
@@ -52,7 +78,7 @@ int main(void)
     assert(s->count==3 && s->upper==6 && s->clefs==LOWER_G);
     assert(s->fifths[0]==-2 && s->fifths[1]==3 && s->planned);
     assert(s->octaves[0]==1 && s->octaves[1]==-1);
-    assert(s->flats==3 && s->sharps==4);
+    assert(s->flats==3 && s->sharps==4 && s->courtesy==2);
     assert(written_step(s,0)==35 && written_step(s,1)==41 && written_step(s,2)==41);
     assert(key_alter(2,35)==1 && key_alter(-2,41)==-1);
     const char *bad[] = {
@@ -78,6 +104,8 @@ int main(void)
         START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"spell\":\"b\"}" END,
         START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"spell\":\"x\"}" END,
         START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"spell\":\"nn\"}" END,
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"courtesy\":0}" END,
+        START BAR "{\"beat\":1,\"left\":[60],\"right\":[60],\"courtesy\":2}" END,
         START BAR "{\"beat\":1,\"left\":[60]}" END,
         START BAR "{\"beat\":1,\"left\":[60],\"left\":[],\"right\":[61]}" END,
         START BAR "{\"beat\":0,\"left\":[],\"right\":[60]}" END,
@@ -87,6 +115,16 @@ int main(void)
         START BAR "{\"beat\":1,\"left\":[48,49,50,51,52,53],\"right\":[]}" END,
         START "{\"number\":1,\"time\":[4,3],\"events\":[" CHORD END,
         START "{\"number\":2,\"time\":[4,4],\"events\":[" CHORD END,
+        START "{\"number\":0,\"time\":[4,4],\"events\":[" UPBEAT END,
+        START BAR UPBEAT "],\"pickup\":false}]}",
+        START BAR UPBEAT "],\"pickup\":t rue}]}",
+        START BAR UPBEAT "],\"pickup\":true,\"pickup\":true}]}",
+        START BAR CHORD "],\"pickup\":true}]}",
+        START "{\"number\":0,\"time\":[3,4],\"pickup\":true,\"events\":[" UPBEAT END,
+        START BAR CHORD "]},{\"number\":2,\"time\":[4,4],\"pickup\":true,\"events\":[" UPBEAT END,
+        START BAR UPBEAT "],\"pickup\":true}," BAR CHORD END,
+        START "{\"number\":0,\"pickup\":true,\"time\":[4,4],\"events\":[" UPBEAT "]},"
+          "{\"number\":2,\"time\":[4,4],\"events\":[" CHORD END,
         "{\"version\":2,\"title\":\"a\",\"bpm\":60,\"measures\":[" BAR CHORD END,
         "{\"version\":1,\"title\":\" \",\"bpm\":60,\"measures\":[" BAR CHORD END,
         "{\"version\":1,\"title\":\"\xed\xa0\x80\",\"bpm\":60,\"measures\":[" BAR CHORD END,
@@ -111,7 +149,7 @@ int main(void)
     card_score_t out;
     assert(card_score_read(f, &out));
     assert(!strcmp(out.title, "练习 \"A\"") && out.bpm == 60);
-    assert(out.measures == 2 && out.groups == 2);
+    assert(!out.pickup && out.measures == 2 && out.groups == 2);
     assert(!fclose(f));
     puts("Card score stream tests passed");
 }

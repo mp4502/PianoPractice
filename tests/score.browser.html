@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<title>谱架 · MusicXML 与八度线测试</title>
+<title>谱架 · MusicXML 复调、弱起与八度线测试</title>
 <style>
 body{max-width:760px;margin:2rem auto;font:16px/1.6 system-ui;padding:0 1rem}
 canvas{image-rendering:pixelated;margin-right:12px} [data-status=pass]{color:#07624b} [data-status=fail]{color:#b42a16}
 </style>
-<h1>音域、倚音与延音测试</h1>
+<h1>复调、弱起、音域、倚音与延音测试</h1>
 <p id="result">正在检查</p>
 <div id="screens"></div>
 <script src="../compare.js"></script>
@@ -120,9 +120,96 @@ try{
   eq(m[1].events,[],'整小节延音被重复计算');
   eq(m[2].events,[{beat:1,right:[81],left:[]}],'和弦中延音与新起音未分开');
   eq(linked.events.map(e=>e.time),[-.25,-.125,0,2],'倚音改变了主音的拍点');
+  const voice=(name,id,d=1,extra='')=>note(name,'<voice>'+id+'</voice>'+extra)
+    .replace('<duration>1','<duration>'+d);
+  const back=d=>'<backup><duration>'+d+'</duration></backup>';
+  const forward=d=>'<forward><duration>'+d+'</duration></forward>';
+  const up='<stem>up</stem>',down='<stem>down</stem>';
+  const upbeat=(start,body,num=4,den=4,second=1)=>InkScore.readXml('<score-partwise><part id="P">'+
+    '<measure '+start+'><attributes><divisions>2</divisions><time><beats>'+num+
+    '</beats><beat-type>'+den+'</beat-type></time></attributes>'+body+'</measure>'+
+    '<measure number="'+second+'">'+voice('C5',1,2)+'</measure></part></score-partwise>');
+  const intro=upbeat('number="0" implicit="yes"',note('G4')+note('A4')+back(2)+
+    '<note><rest/><duration>2</duration><voice>5</voice><staff>2</staff></note>');
+  eq(intro.events.map(e=>[InkScore.barName(e),e.beat,e.time]),[
+    ['弱起',4,0],['弱起',4.5,.5],['第 1 小节',1,1]],'弱起的拍点、绝对时间或小节号错误');
+  const introCard=JSON.parse(InkScore.exportCard(intro)).measures;
+  eq(introCard.map(m=>[m.number,m.time,!!m.pickup]),[[0,[4,4],true],[1,[4,4],false]],'弱起改写了原拍号或小节号');
+  eq(InkPractice.range(intro,'bar-0').events.map(e=>e.notes),[[67],[69]],'没有单独选中弱起');
+  eq(InkCompare.align(intro.events,intro.events.map(e=>({notes:e.notes,ms:e.time*500})),{bpm:120}).issues,[],
+    '节奏检查在弱起前补了空拍');
+  const compound=upbeat('number="1" implicit="yes"',note('G4')+note('A4'),6,8,2);
+  eq(compound.events.map(e=>e.beat),[5,6,1],'八分音符为一拍的弱起计算错误');
+  eq(JSON.parse(InkScore.exportCard(compound)).measures.map(m=>m.number),[1,2],'未保留从 1 开始的弱起编号');
+  const silent=upbeat('number="0"',forward(1)+note('B4'));
+  eq(silent.events.map(e=>[e.beat,e.time]),[[4.5,.5],[1,1]],'弱起的实际空拍被忽略');
+  const complete=upbeat('number="0" implicit="yes"',voice('F4',1,8));
+  assert(!complete.events[0].pickup && complete.events[0].beat===1,'完整首小节被误判为弱起');
+  assert(!score([note('C4')]).events[0].pickup,'不完整的单小节片段不能推断为弱起');
+  const inferred=score([note('E4'),voice('C4',1,4)]);
+  assert(inferred.events[0].pickup && inferred.events[0].beat===4,'未识别后接完整小节的弱起');
+
+  // A shared attack, then an independent rearticulation over a tied C.
+  const poly=score([voice('C5',1,2,up+start)+voice('C5',1,2,up+stop)+back(4)+
+    voice('C5',2,1,down)+voice('B4',2,1,down)+voice('C5',2,1,down)+voice('D5',2,1,down)+
+    back(4)+voice('G3',5,4,'<staff>2</staff>')]);
+  const polyCard=InkScore.exportCard(poly);
+  eq(poly.events.map(e=>e.notes),[[55,72],[71],[72],[74]],'同音重复判定或延音掩盖了独立起音');
+  eq(poly.events[0].pitches.map(p=>p.voice),['1','2','5'],'同音的原声部丢失');
+  eq(poly.lines[0].parts[0].items.filter(g=>!g.at).map(g=>[g.voice,g.d,g.stem]),
+    [['1',2,'up'],['2',1,'down']],'复调的原时值或符干被改变');
+  eq(JSON.parse(polyCard).measures[0].events.map(e=>e.right),[[72],[71],[72],[74]],'导出复调同音不正确');
+  const pg=new InkPractice.Guide(poly.events);
+  pg.press(72);eq(pg.pending,[55],'同键被要求弹两次');
+  pg.press(55);pg.press(71);eq(pg.pending,[72],'第二声部重新起音丢失');
+  const clash=InkCompare.align(poly.events,[{notes:[55,72]},{notes:[71]},{notes:[73]},{notes:[74]}]);
+  view.practice(poly,0);view.guide(poly,pg);view.review(poly,clash,clash.issues[0],'声部 2');
+  assert(InkScore.exportCard(poly)===polyCard,'绘制时改写了原谱');
+  const restVoice=score(['<note print-object="no"><rest/><duration>4</duration><voice>1</voice></note>'+
+    back(4)+voice('E4',2,1,down)+forward(2)+voice('G4',2,1,down)]);
+  eq(restVoice.events.map(e=>[e.beat,e.notes]),[[1,[64]],[4,[67]]],'隐藏休止或前进指令覆盖了声音');
+  view.guide(restVoice,new InkPractice.Guide(restVoice.events));
+  assert(target.getAttribute('aria-label').includes('E4'),'休止的声部遮住另一声部的目标音');
+  const restAndNote=snapshot(target);
+  const noteAlone=score([voice('E4',2,1,down)]);
+  view.guide(noteAlone,new InkPractice.Guide(noteAlone.events));
+  assert(snapshot(target).every((v,i)=>v===restAndNote[i]),'隐藏休止符改变了目标音的实际绘制');
+  const unison=score([voice('G4',1,1,up)+back(1)+voice('G4',2,1,down)]);
+  view.guide(unison,new InkPractice.Guide(unison.events));
+  const twoStems=snapshot(target);
+  for(const direction of [up,down]){
+    const single=score([voice('G4',1,1,direction)]);
+    view.guide(single,new InkPractice.Guide(single.events));
+    const oneStem=snapshot(target);
+    assert(twoStems.some((v,i)=>v<100 && oneStem[i]>200),'同音双声部缺少一个方向的符干');
+  }
+  eq(unison.events[0].notes,[67],'分开的符干不应引入第二次按键');
+  const ornaments=score([voice('E5',1,1,grace)+voice('F5',1)+back(1)+voice('A4',2,1,grace)+voice('B4',2)]);
+  eq(ornaments.events.map(e=>[e.time,e.notes]),[[-.125,[69,76]],[0,[71,77]]],'两个声部的倚音被串行化');
+  const shortened=score([voice('C4',2,3,'<type>half</type><dot/>')+
+    note('E4','<chord/><type>half</type><dot/>').replace('<duration>1','<duration>2')+voice('G4',2)]);
+  const member=shortened.lines[0].parts[0].items[0].pitches[1];
+  eq([member.duration,member.writtenDuration],[2,3],'和弦的演奏时值与谱面附点未分别保留');
+  eq(shortened.events.map(e=>[e.time,e.notes]),[[0,[60,64]],[3,[67]]],'短和弦音改变了下一拍的位置');
+  const courtesy=score([note('E5','<accidental>natural</accidental>')+note('C4','<chord/>')]);
+  eq(JSON.parse(InkScore.exportCard(courtesy)).measures[0].events[0].courtesy,2,'提示性还原号没有跟随音高排序');
+  const natural=score([attrs+note('F4','<accidental>natural</accidental>')+note('F4')+
+    note('F4','<accidental>natural</accidental>')]);
+  eq(natural.events.map(e=>InkScore.accidentalFor(e.pitches[0],2,true)),[0,null,0],'小节内应沿用已生效的还原号并保留提示记号');
+  eq(natural.events.map(e=>InkScore.accidentalFor(e.pitches[0],2)),[0,0,0],'单独显示时需要明确白键');
+  for(const [body,error] of [
+    [voice('C5',1,2)+back(1)+voice('B4',1),'重叠'],
+    [voice('C5',1,1,start)+voice('C5',2,1,stop),'延音线'],
+    [voice('C5',1)+voice('E5',2,1,'<chord/>'),'和弦'],
+    [voice('E5',1)+voice('F5',1,2,'<chord/>'),'和弦'],
+    [voice('C5',1)+back(2),'超出范围']]){
+    let message='';
+    try{score([body]);}catch(e){message=e.message;}
+    assert(message.includes(error),'无效的声部时间或连线未正确报错');
+  }
   result.dataset.status='pass';
   view.guide(high,new InkPractice.Guide(high.events));
-  result.textContent='通过。已核对谱号、调号、八度线、倚音和延音。下方依次为逐音、错八度对照、原谱和复盘。';
+  result.textContent='通过。已核对复调、弱起、谱号、调号、八度线、倚音和延音。下方依次为逐音、错八度对照、原谱和复盘。';
 }catch(e){
   result.dataset.status='fail';
   result.textContent=e.message;

@@ -203,9 +203,20 @@ static bool spell_pitches(score_step_t *s, const char *spell)
     return true;
 }
 
-static bool events(reader_t *r, card_score_t *out)
+// Optional flags must be the single JSON token true.
+static bool flag(reader_t *r)
 {
-    static const char *const keys[] = {"beat", "right", "left", "grace", "spell", "octaves", NULL};
+    if (peek(r) != 't') return false;
+    for (const char *p = "true"; *p; ++p) {
+        if (r->ch != *p) return false;
+        advance(r);
+    }
+    return true;
+}
+
+static bool events(reader_t *r, card_score_t *out, double *first_beat, double *last_beat)
+{
+    static const char *const keys[] = {"beat", "right", "left", "grace", "spell", "octaves", "courtesy", NULL};
     if (!take(r, '[')) return false;
     if (take(r, ']')) return true; // a measure of rests
     double previous = 0;
@@ -216,7 +227,7 @@ static bool events(reader_t *r, card_score_t *out)
         unsigned seen = 0;
         double beat = 0;
         char spell[STEP_NOTES+1];
-        score_step_t step = {.measure = out->measures};
+        score_step_t step = {0};
         do {
             int k = field(r, keys, &seen);
             if (k < 0) return false;
@@ -226,24 +237,26 @@ static bool events(reader_t *r, card_score_t *out)
             } else if (k == 3) {
                 // Only an explicit true enables a grace attack. Keep the
                 // existing strict ordering for every ordinary onset.
-                if (peek(r) != 't') return false;
-                for (const char *p = "true"; *p; ++p) {
-                    if (r->ch != *p) return false;
-                    advance(r);
-                }
+                if (!flag(r)) return false;
                 step.grace = true;
             } else if (k == 4) {
                 if (!read_text(r, spell, sizeof(spell))) return false;
             } else if (k == 5) {
                 if (!read_pair(r, step.octaves, 2)) return false;
                 step.planned = true;
+            } else if (k == 6) {
+                int bits = integer(r, 1, (1 << STEP_NOTES)-1);
+                if (bits < 0) return false;
+                step.courtesy = bits;
             } else if (!pitches(r, &step, k == 1)) {
                 return false;
             }
         } while (take(r, ','));
         if ((seen & 7u) != 7u || !step.count || !take(r, '}')) return false;
         if ((seen & (1u << 4)) && !spell_pitches(&step, spell)) return false;
+        if (step.courtesy >> step.count) return false;
         if (awaiting_main ? beat != previous : beat <= previous) return false;
+        if (count == 1) *first_beat = beat;
         previous = beat;
         awaiting_main = step.grace;
         if (r->steps) {
@@ -252,32 +265,40 @@ static bool events(reader_t *r, card_score_t *out)
         }
         ++out->groups;
     } while (take(r, ','));
+    *last_beat = previous;
     return !awaiting_main && take(r, ']');
 }
 
 static bool measures(reader_t *r, card_score_t *out)
 {
-    static const char *const keys[] = {"number", "time", "events", "clefs", "fifths", NULL};
+    static const char *const keys[] = {"number", "time", "events", "clefs", "fifths", "pickup", NULL};
     if (!take(r, '[')) return false;
+    bool from_zero = false;
     do {
         if (++out->measures > 1500 || !take(r, '{')) return false;
         unsigned seen = 0;
         uint32_t first = out->groups;
+        int number = -1, beats = 0;
+        bool pickup = false;
+        double first_beat = 0, last_beat = 0;
         uint8_t clefs = 0;
         int8_t fifths[2] = {0};
         do {
             switch (field(r, keys, &seen)) {
             case 0:
-                if (integer(r, 1, 1500) != out->measures) return false;
+                number = integer(r, 0, 1500);
+                if (number < 0) return false;
                 break;
             case 1: {
-                if (!take(r, '[') || integer(r, 1, 32) < 0 || !take(r, ',')) return false;
+                if (!take(r, '[')) return false;
+                beats = integer(r, 1, 32);
+                if (beats < 0 || !take(r, ',')) return false;
                 int den = integer(r, 1, 32);
                 if (den < 0 || (den & (den - 1)) || !take(r, ']')) return false;
                 break;
             }
             case 2:
-                if (!events(r, out)) return false;
+                if (!events(r, out, &first_beat, &last_beat)) return false;
                 break;
             case 3: {
                 char signs[3];
@@ -290,13 +311,24 @@ static bool measures(reader_t *r, card_score_t *out)
             case 4:
                 if (!read_pair(r, fifths, 7)) return false;
                 break;
+            case 5:
+                if (out->measures != 1 || !flag(r)) return false;
+                pickup = true;
+                break;
             default:
                 return false;
             }
         } while (take(r, ','));
         if ((seen & 7u) != 7u || !take(r, '}')) return false;
+        if (pickup) {
+            if (first != out->groups && (first_beat <= 1 || last_beat >= beats+1)) return false;
+            out->pickup = true;
+            from_zero = number == 0;
+        }
+        if (number != out->measures - from_zero) return false;
         // Measure fields can follow the events in a JSON object.
         if (r->steps) for (uint32_t i = first; i < out->groups; ++i) {
+            r->steps[i].measure = pickup ? 0 : number;
             r->steps[i].clefs = clefs;
             memcpy(r->steps[i].fifths, fifths, sizeof fifths);
         }

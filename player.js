@@ -3,7 +3,7 @@
   const root=document.getElementById('ink-score');
   const el=Object.fromEntries(Array.from(root.querySelectorAll('[data-id]'),v=>[v.dataset.id,v]));
   const {name,align,readMidi}=globalThis.InkCompare;
-  const {demo,readFile,written,exportCard,cardFilename}=globalThis.InkScore;
+  const {demo,readFile,written,exportCard,cardFilename,barName,barCount}=globalThis.InkScore;
   const {Guide,Take,forBars,problemBars,range}=globalThis.InkPractice;
   const draw=globalThis.InkEngraver(el.paper);
   const kinds={wrong:'错音',miss:'漏音',extra:'多音',early:'抢拍',late:'拖拍'};
@@ -21,7 +21,7 @@
   const finished=()=>stepping() && !state.guide.current;
   const recording=()=>state.mode==='flow' && state.take.keys.length>0;
   const timing=()=>state.mode==='flow' && el.timing.checked;
-  const locationOf=e=>'第 '+e.label+' 小节 · 第 '+Number(e.beat.toFixed(2))+' 拍'+(e.grace?'前的倚音':'');
+  const locationOf=e=>barName(e)+' · 第 '+Number(e.beat.toFixed(2))+' 拍'+(e.grace?'前的倚音':'');
   const spell=(event,n)=> {
     const p=event.pitches.find(p=>p.n===n);
     return p?written(p):name(n);
@@ -58,7 +58,7 @@
     el.example.hidden=builtin;
     el.bpm.value=score.tempo;
     const count=score.lines.at(-1).id+1;
-    el.scope.replaceChildren(new Option('全曲 · '+count+' 小节','all'));
+    el.scope.replaceChildren(new Option('全曲 · '+barCount(count,score.lines[0].pickup),'all'));
     if (score.pages.length>1) {
       const pages=document.createElement('optgroup');pages.label='按谱页练习';
       score.pages.forEach((page,i)=>{
@@ -71,7 +71,7 @@
     for (const e of score.events) {
       if (seen.has(e.bar)) continue;
       seen.add(e.bar);
-      bars.append(new Option('第 '+e.label+' 小节','bar-'+e.bar));
+      bars.append(new Option(barName(e),'bar-'+e.bar));
     }
     el.scope.append(bars);
     start(state.mode==='flow'?'flow':'step');
@@ -270,13 +270,13 @@
       state.review={result,selected:0,source,bars:problemBars(result)};
       const byBar=new Map();
       result.issues.forEach((item,i)=>{
-        const {bar,label}=item.row.anchor;
-        if (!byBar.has(bar)) byBar.set(bar,{first:i,label,count:0});
+        const {bar}=item.row.anchor;
+        if (!byBar.has(bar)) byBar.set(bar,{first:i,label:barName(item.row.anchor),count:0});
         byBar.get(bar).count++;
       });
       el.locations.replaceChildren();
       for (const [bar,{label,count,first}] of byBar) {
-        const option=new Option('第 '+label+' 小节 · '+count+' 处',bar);
+        const option=new Option(label+' · '+count+' 处',bar);
         option.dataset.first=first;
         el.locations.append(option);
       }

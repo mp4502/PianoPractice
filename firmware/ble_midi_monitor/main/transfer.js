@@ -20,7 +20,7 @@
   }
 
   function describe(s) {
-    return s.measures + ' 小节　' + s.groups + ' 音组　' + s.bpm + ' BPM';
+    return InkScore.barCount(s.measures,s.pickup) + '　' + s.groups + ' 音组　' + s.bpm + ' BPM';
   }
 
   function renderLibrary() {
@@ -123,7 +123,7 @@
       const groups = doc.measures.reduce((n, m) => n + m.events.length, 0);
       if (!groups) throw Error(errors.invalid);
       el('title').value = doc.title;
-      el('info').textContent = describe({measures: doc.measures.length, groups, bpm: doc.bpm});
+      el('info').textContent = describe({measures: doc.measures.length, pickup: doc.measures[0].pickup, groups, bpm: doc.bpm});
       el('pick').textContent = '换一份乐谱';
       el('details').hidden = false;
       score = doc;

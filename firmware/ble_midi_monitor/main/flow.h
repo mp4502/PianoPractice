@@ -24,7 +24,7 @@ typedef struct {
     flow_issue_t issue;
     uint16_t measure;
     float beat;
-    bool grace;
+    bool grace, has_issue; // a valid issue can be in the pickup (measure zero)
     int8_t want_alter;
 } flow_view_t;
 

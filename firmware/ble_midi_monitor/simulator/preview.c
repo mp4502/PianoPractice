@@ -122,7 +122,7 @@ EXPORT("tap") int tap(unsigned x, unsigned y)
         }
     } else if (view.kind == VIEW_REPORT) {
         if (cmd == ACT_BACK) choose(selected);
-        else if (cmd == ACT_DETAILS) view.kind = VIEW_ISSUE;
+        else if (cmd == ACT_DETAILS && flow_view(recording, cursor).has_issue) view.kind = VIEW_ISSUE;
     } else if (view.kind == VIEW_ISSUE) {
         if (cmd == ACT_BACK) view.kind = VIEW_REPORT;
         else if (cmd == ACT_DRILL) {

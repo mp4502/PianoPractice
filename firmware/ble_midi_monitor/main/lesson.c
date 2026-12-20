@@ -40,7 +40,8 @@ lesson_status_t lesson_load(const char *directory, const catalog_entry_t *entry,
         return LESSON_IO_ERROR;
     }
     if (!valid || lesson->score.groups != expected->groups ||
-        lesson->score.measures != expected->measures || lesson->score.bpm != expected->bpm ||
+        lesson->score.measures != expected->measures || lesson->score.pickup != expected->pickup ||
+        lesson->score.bpm != expected->bpm ||
         strcmp(lesson->score.title, expected->title)) {
         free(lesson);
         return LESSON_CHANGED;
