@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>谱架 · 墨水屏练习预览</title>
+<style>
+:root{--bg:#f4f5ef;--ink:#162f2a;--muted:#586c66;--green:#116451;--pale:#e5f1eb;--border:#d5dfd9;--paper:#fff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,"Noto Sans CJK SC",sans-serif}
+main{width:min(100% - 48px,1016px);margin:0 auto 36px}
+header,.flex,.brand,.tools,.buttonrow,.phead{display:flex;align-items:center;gap:12px}
+header,.flex,.phead{justify-content:space-between}
+header{padding:16px 0}
+.brand{font-weight:700;font-size:22px}
+.brand small{font-size:14px;font-weight:500;color:var(--muted);border-left:1px solid var(--border);padding-left:12px;white-space:nowrap}
+svg{width:36px;height:36px;color:white;background:var(--green);border-radius:12px}
+button,select{color:inherit;font:inherit;font-size:15px;background:var(--paper);border:1px solid var(--border);border-radius:10px;cursor:pointer;padding:10px 15px}
+button{touch-action:manipulation;font-weight:550}
+button:disabled{opacity:.45;cursor:default}
+button:hover:not(:disabled),select:hover{border-color:var(--green)}
+button:focus-visible,select:focus-visible{outline:3px solid #82c6b0;outline-offset:2px}
+button.main{background:var(--green);border-color:var(--green);color:white}
+button.main:hover:not(:disabled){background:#094737}
+button.link{border:0;padding:5px 0;color:var(--green);font-size:14px;background:none}
+button.link:hover{text-decoration:underline}
+.tools{gap:8px}
+.tools button{font-size:14px;padding:8px 14px}
+#file,[hidden]{display:none!important}
+.instrument{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);background:var(--paper);border:1px solid var(--border);border-radius:24px;overflow:hidden}
+.surface{display:grid;align-content:center;justify-items:center;background:radial-gradient(ellipse at 45% 0,#eaf0ea,#d8e1db);padding:22px 19px 17px;gap:17px;user-select:none}
+.unit{width:min(100%,438px);padding:17px;border-radius:31px;background:linear-gradient(140deg,#35413e,#16201e);border:2px solid #142623;box-shadow:inset 0 1px 1px #c2cdc766,0 4px 0 #101b19,0 14px 21px #22413733}
+canvas{display:block;width:100%;height:auto;border-radius:12px;cursor:pointer;image-rendering:pixelated;touch-action:manipulation;background:#fff}
+.cap{font-size:13px;letter-spacing:.3px;color:#415851}
+.controls{padding:30px 36px 26px;display:flex;flex-direction:column;justify-content:center;min-height:450px}
+.sub{font-size:14px;color:var(--muted);margin:6px 0}
+#song{width:100%;font-size:18px;min-width:0;text-overflow:ellipsis;font-weight:600}
+.line{height:1px;background:#e5eae7;margin:14px 0 22px}
+#mode{font-weight:600;font-size:13px;letter-spacing:.5px;padding:4px 10px;background:var(--pale);border-radius:8px;display:inline-block;color:var(--green)}
+h1{margin:12px 0 6px;font-size:clamp(24px,2.4vw,30px);line-height:1.35;font-weight:650;overflow-wrap:anywhere}
+#lead{margin:0 0 16px;line-height:1.7;color:var(--muted);min-height:53px}
+#actions{display:flex;flex-wrap:wrap;gap:9px}
+#actions button{flex:1 1 auto;min-height:45px}
+#extra{margin-top:11px;display:flex;gap:14px;flex-wrap:wrap}
+#extra:empty{display:none}
+#ref{border-radius:12px;background:var(--bg);padding:11px 15px;font-size:14px;max-height:118px;overflow:auto;margin:0 0 14px;font-variant-numeric:tabular-nums}
+#ref div{display:flex;gap:12px}
+#ref div+div{margin-top:4px}
+#ref span{color:var(--muted);font-size:13px;min-width:55px}
+#ref b{font-weight:560;word-break:break-word}
+#notice{color:#a33c1f;background:#fff5f0;border-radius:10px;padding:12px;margin-bottom:15px}
+.piano{border:1px solid var(--border);border-radius:20px;background:var(--paper);margin-top:16px;padding:16px 20px 20px}
+.phead{margin:0 0 13px;gap:6px}
+.phead .sub{margin:0;font-size:13px}
+.phead strong{font-size:16px}
+.phead button{font-size:14px;padding:6px 11px}
+.phead label{color:var(--muted);font-size:14px;display:flex;align-items:center;gap:5px}
+input[type=checkbox]{width:16px;height:16px;accent-color:var(--green)}
+.scroll{overflow-x:auto;border-radius:10px;overscroll-behavior:contain}
+#keys{position:relative;min-width:650px;height:135px;background:#283734;display:flex;padding:0;border:4px solid #263630;border-bottom:0;border-radius:9px;touch-action:pan-x pan-y;user-select:none}
+#keys button{touch-action:pan-x pan-y;border:0;min-height:0;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:4px;padding:0 0 13px;color:#4a605a;border-radius:2px 2px 6px 6px;font-size:12px;flex:1;background:linear-gradient(#e1e7e2 0%,#fff 40%);box-shadow:inset 0 -5px #c6cfca,inset -1px 0 #71817b}
+#keys .black{position:absolute;height:61%;border-radius:1px 1px 6px 6px;z-index:1;top:0;transform:translateX(-50%);background:linear-gradient(#17211e,#34413e);box-shadow:inset 0 -6px #101c19,inset 0 -7px #59615d,0 3px 3px #0004;color:#fff;font-size:10px}
+#keys button.target:before{content:"";width:7px;height:7px;background:#0e8469;border-radius:50%;margin-bottom:2px}
+#keys .black.target:before{background:#8eedca}
+#keys button.down,#keys button:active{background:#bde9d6;box-shadow:inset 0 -3px #5ca48b,inset -1px 0 #598976}
+#keys .black.down,#keys .black:active{background:#116650}
+footer{font-size:13px;color:var(--muted);text-align:center;margin-top:17px}
+@media(max-width:850px){.controls{padding:22px}.surface{padding:26px 18px}.phead .sub{display:none}}
+@media(max-width:710px){
+main{width:calc(100% - 24px);max-width:510px}
+header{padding:13px 0}
+.brand{font-size:19px;gap:8px}
+.brand small{display:none}
+.tools button{padding:7px 10px}
+.instrument{grid-template-columns:1fr;border-radius:18px}
+.surface{padding:18px 14px 12px;gap:14px}
+.unit{width:min(100%,228px);padding:12px;border-radius:24px}
+.cap{font-size:12px}
+.instrument[data-active] #song,.instrument[data-active] #info,.instrument[data-active] .line{display:none}
+.instrument[data-active] .surface{padding:13px 14px 9px}
+.instrument[data-active] .cap{display:none}
+.instrument[data-active] #lead{font-size:13px}
+.instrument[data-active] #ref{max-height:83px}
+.controls{padding:15px 17px 17px;min-height:0}
+#song{font-size:16px;padding:7px 10px}
+#info{font-size:13px}
+.line{margin:5px 0 11px}
+#mode{font-size:12px}
+#lead{font-size:14px;margin-bottom:10px;min-height:0}
+h1{font-size:22px;margin:7px 0 4px}
+#extra{margin-top:7px}
+.piano{padding:12px;margin-top:12px}
+.phead{margin-bottom:10px}
+.phead .tools{gap:5px}
+.phead button{font-size:13px;padding:6px}
+#keys{height:112px}
+}
+@media(max-width:370px){.phead strong{font-size:13px}.phead button{font-size:12px}.tools{gap:4px}.tools button{font-size:13px;padding:6px 8px}}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M14 10l14-3v16a4.4 3.5 -23 1 1-2.4-3V13l-9.2 2v11a4.4 3.5 -23 1 1-2.4-3z"/></svg>谱架<small>墨水屏练习预览</small></div>
+<div class="tools">
+<input id="file" type="file" accept=".mxl,.musicxml,.xml,.json">
+<button id="import">导入曲谱</button>
+<button id="reset">重新开始</button>
+</div>
+</header>
+<div id="notice" role="alert" hidden></div>
+<section class="instrument">
+<div class="surface">
+<div class="unit"><canvas width="200" height="200" id="screen" aria-label="可点按的墨水屏预览，旁边也有练习按钮"></canvas></div>
+<div class="cap">轻点屏幕上的按钮 · 200 × 200 像素</div>
+</div>
+<div class="controls">
+<select id="song" aria-label="选择练习曲"></select>
+<p class="sub" id="info"></p>
+<div class="line"></div>
+<div class="flex"><span id="mode">正在加载</span><button class="link" id="menu" hidden>返回练习方式</button></div>
+<div aria-live="polite"><h1 id="heading">正在准备乐谱</h1><p id="lead"></p></div>
+<div id="ref" hidden></div>
+<div id="actions"></div>
+<div id="extra"></div>
+</div>
+</section>
+<section class="piano">
+<div class="phead">
+<div class="flex"><strong>模拟琴键</strong><span class="sub">绿点提示待弹音 · 电脑键盘 A 到 K 对应高音区</span></div>
+<div class="tools">
+<label><input type="checkbox" id="sound">琴声</label>
+<button id="down" aria-label="降低一个八度">− 八度</button><button id="up" aria-label="升高一个八度">+ 八度</button>
+</div>
+</div>
+<div class="scroll"><div id="keys"></div></div>
+</section>
+<footer>固件 <span id="version"></span> · 按键和曲库均在本页模拟，未连接蓝牙或 SD 卡。实际墨水屏刷新会更慢。</footer>
+</main>
+<script>
+/* EMBED */
+</script>
+</body></html>

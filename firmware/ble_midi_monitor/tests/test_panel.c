@@ -247,7 +247,7 @@ static void test_lesson(void)
     check_frame(&v);
     v.kind = VIEW_FINISHED;
     v.guide.index = 16;
-    assert(panel_tap(&v, 146, 176) == ACT_RESTART);
+    assert(panel_tap(&v, 92, 176) == ACT_RESTART && panel_tap(&v, 146, 176) == ACT_FLOW);
     check_frame(&v);
     v.guide.errors = 0;
     check_frame(&v);
@@ -284,6 +284,64 @@ static void test_transfer(void)
     check_frame(&v);
 }
 
+static void test_flow(void)
+{
+    panel_view_t v = {.kind = VIEW_LESSON, .connected = true};
+    assert(panel_tap(&v, 11, 188) == ACT_BACK);
+    assert(panel_tap(&v, 105, 180) == ACT_START);
+    assert(panel_tap(&v, 170, 171) == ACT_FLOW);
+    v.scores[0] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
+    v.kind = VIEW_FLOW;
+    assert(panel_tap(&v, 53, 180) == ACT_BACK && panel_tap(&v, 75, 171) == ACT_END);
+    assert(panel_tap(&v, 54, 131) == ACT_NONE);
+    check_frame(&v);
+    v.kind = VIEW_MATCHING;
+    assert(panel_tap(&v, 112, 178) == ACT_NONE);
+    check_frame(&v);
+    v.kind = VIEW_REPORT;
+    v.flow.summary = (flow_summary_t){.wrong=1, .missing=1, .extra=1, .expected=16, .played=17};
+    assert(panel_tap(&v, 165, 176) == ACT_DETAILS && panel_tap(&v, 95, 174) == ACT_FLOW);
+    check_frame(&v);
+    v.kind = VIEW_ISSUE;
+    v.flow.measure = 1;
+    v.flow.beat = 3;
+    v.flow.issue = (flow_issue_t){.group=2, .want=64, .got=66};
+    assert(panel_tap(&v, 31, 15) == ACT_BACK && panel_tap(&v, 108, 55) == ACT_NONE);
+    assert(panel_tap(&v, 11, 185) == ACT_PREV && panel_tap(&v, 182, 165) == ACT_NEXT);
+    assert(panel_tap(&v, 91, 180) == ACT_DRILL);
+    check_frame(&v);
+    v.flow.cursor = 1;
+    v.flow.measure = 2;
+    v.flow.beat = 1;
+    v.flow.issue = (flow_issue_t){.group=4, .want=45, .got=FLOW_NO_NOTE};
+    check_frame(&v);
+    v.flow.cursor = 2;
+    v.flow.measure = 4;
+    v.flow.beat = 4;
+    v.flow.issue = (flow_issue_t){.group=15, .want=FLOW_NO_NOTE, .got=61, .position=1};
+    check_frame(&v);
+    v.flow.summary = (flow_summary_t){.expected=16, .played=16, .wrong=1};
+    v.flow.cursor = 0;
+    v.flow.issue = (flow_issue_t){.group=2, .want=64, .got=66};
+    v.flow.measure = 10;
+    v.flow.beat = 2.5f;
+    assert(panel_tap(&v, 166, 181) == ACT_DRILL && panel_tap(&v, 65, 170) == ACT_BACK);
+    v.connected = false;
+    assert(panel_tap(&v, 166, 181) == ACT_CHOOSE_DEVICE);
+    check_frame(&v);
+    v.kind = VIEW_REPORT;
+    v.flow.summary.wrong = 0;
+    assert(panel_tap(&v, 180, 181) == ACT_CHOOSE_DEVICE);
+    v.connected = true;
+    assert(panel_tap(&v, 180, 181) == ACT_FLOW && panel_tap(&v, 42, 179) == ACT_BACK);
+    check_frame(&v);
+    v.kind = VIEW_FINISHED;
+    v.drill = true;
+    v.guide = (guide_view_t){.total=4, .index=4, .wrong=GUIDE_NO_ERROR};
+    assert(panel_tap(&v, 40, 170) == ACT_BACK);
+    check_frame(&v);
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
@@ -294,6 +352,7 @@ int main(int argc, char **argv)
     test_catalog();
     test_lesson();
     test_transfer();
+    test_flow();
     if (!preview) {
         puts("Panel tests passed");
     }

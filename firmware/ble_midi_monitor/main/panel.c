@@ -364,7 +364,9 @@ static void lesson_screen(const panel_view_t *v)
     const guide_view_t *g = &v->guide;
     char detail[64];
     card_icon(6, 6);
-    label(32, 18, 100, "逐音练习", false, false, true);
+    const char *heading = v->drill ? "小节重练" :
+                          v->kind == VIEW_LESSON && !v->paused ? "练习方式" : "逐音练习";
+    label(32, 18, 100, heading, false, false, true);
     box(0, TOP-2, 200, 2, true);
     if (v->kind == VIEW_LESSON_ERROR) {
         title(79, "未能打开曲谱");
@@ -386,8 +388,14 @@ static void lesson_screen(const panel_view_t *v)
         } else {
             note(119, v->scores[0].title);
         }
-        button(0, 96, "曲库", false);
-        button(96, 104, "再弹一次", true);
+        if (v->drill) {
+            button(0, 96, "复盘", false);
+            button(96, 104, "再弹一次", true);
+        } else {
+            button(0, 66, "曲库", false);
+            button(66, 66, "重来", false);
+            button(132, 68, "连弹", true);
+        }
         return;
     }
 
@@ -414,13 +422,93 @@ static void lesson_screen(const panel_view_t *v)
             snprintf(detail, sizeof(detail), "已弹错 %u 次", (unsigned)g->errors);
             note(127, detail);
         }
-        button(0, 66, "曲库", false);
+        button(0, 66, v->drill ? "复盘" : "曲库", false);
         button(66, 66, "重来", false);
         button(132, 68, "继续", true);
     } else {
-        note(127, "弹齐当前音组后前进");
-        button(0, 95, "曲库", false);
-        button(95, 105, "开始练习", true);
+        note(127, v->reason ? v->reason : "逐音等弹对 · 连弹后复盘");
+        button(0, 66, "曲库", false);
+        button(66, 66, "逐音", true);
+        button(132, 68, "连弹", false);
+    }
+}
+
+static unsigned issue_count(const panel_view_t *v)
+{
+    const flow_summary_t *s = &v->flow.summary;
+    return s->wrong + s->missing + s->extra;
+}
+
+static void flow_screen(const panel_view_t *v)
+{
+    const flow_summary_t *s = &v->flow.summary;
+    unsigned count = issue_count(v);
+    char text[64];
+    box(0, TOP-2, 200, 2, true);
+    if (v->kind == VIEW_ISSUE) {
+        const flow_issue_t *e = &v->flow.issue;
+        rounded(4, 4, 55, 26, 6, true);
+        label(4, 17, 55, "总览", true, true, false);
+        label(61, 17, 63, e->want == FLOW_NO_NOTE ? "多音" : e->got == FLOW_NO_NOTE ? "漏音" : "错音",
+              false, true, true);
+        snprintf(text, sizeof(text), "%u / %u", (unsigned)v->flow.cursor+1, count);
+        label(123, 17, 76, text, true, true, true);
+        snprintf(text, sizeof(text), "第 %u 小节  第 %.4g 拍%s", v->flow.measure, (double)v->flow.beat,
+                 e->position < 0 ? "前" : e->position > 0 ? "后" : "");
+        note(58, text);
+        box(99, 77, 1, 60, true);
+        label(1, 88, 96, "应弹", true, true, true);
+        label(103, 88, 96, "实弹", true, true, true);
+        char pitch[6];
+        if (e->want != FLOW_NO_NOTE) pitch_name(pitch, e->want);
+        label(1, 119, 96, e->want == FLOW_NO_NOTE ? "--" : pitch, false, true, true);
+        if (e->got != FLOW_NO_NOTE) pitch_name(pitch, e->got);
+        label(103, 119, 96, e->got == FLOW_NO_NOTE ? "--" : pitch, false, true, true);
+        if (count == 1) {
+            button(0, 95, "返回", false);
+            button(95, 105, v->connected ? "练本节" : "选琴", true);
+        } else {
+            button(0, 60, "上个", false);
+            button(60, 80, v->connected ? "练本节" : "选琴", true);
+            button(140, 60, "下个", false);
+        }
+        return;
+    }
+
+    card_icon(6, 6);
+    label(32, 18, 117, v->kind == VIEW_FLOW ? "连弹练习" : "连弹复盘", false, false, true);
+    if (v->kind == VIEW_FLOW) {
+        rounded(138, 5, 58, 25, 6, true);
+        label(138, 17, 58, "记录中", true, true, false);
+        title(61, v->scores[0].title);
+        note(93, "按自己的速度弹完全曲");
+        note(120, "弹奏中不提示错音");
+        button(0, 70, "取消", false);
+        button(70, 130, "结束并复盘", true);
+    } else if (v->kind == VIEW_MATCHING) {
+        title(81, "正在比对");
+        note(113, "请稍候");
+    } else {
+        snprintf(text, sizeof(text), "原谱 %u 组  实弹 %u 组", s->expected, s->played);
+        note(57, text);
+        if (count) {
+            static const char *const names[] = {"错音","漏音","多音"};
+            unsigned values[] = {s->wrong, s->missing, s->extra};
+            for (int i = 0; i < 3; ++i) {
+                if (i) box(i*66, 77, 1, 60, true);
+                label(i*66+1, 89, 64, names[i], true, true, true);
+                snprintf(text, sizeof(text), "%u", values[i]);
+                label(i*66+1, 120, 64, text, values[i] > 99999, true, true);
+            }
+            button(0, 66, "返回", false);
+            button(66, 66, v->connected ? "重弹" : "选琴", false);
+            button(132, 68, "查错", true);
+        } else {
+            title(95, "音高全部正确");
+            note(123, v->scores[0].title);
+            button(0, 94, "返回", false);
+            button(94, 106, v->connected ? "再弹一次" : "选琴", true);
+        }
     }
 }
 
@@ -530,6 +618,12 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
     memset(frame, 0xff, PANEL_BYTES);
     const device_t *d = &v->row[0];
     switch (v->kind) {
+    case VIEW_FLOW:
+    case VIEW_MATCHING:
+    case VIEW_REPORT:
+    case VIEW_ISSUE:
+        flow_screen(v);
+        break;
     case VIEW_TRANSFER_START:
     case VIEW_TRANSFER:
     case VIEW_TRANSFER_ERROR:
@@ -604,6 +698,21 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
     if (x >= PANEL_WIDTH || y >= PANEL_HEIGHT) {
         return ACT_NONE;
     }
+    if (v->kind == VIEW_FLOW) return y < FOOT ? ACT_NONE : x < 70 ? ACT_BACK : ACT_END;
+    if (v->kind == VIEW_MATCHING) return ACT_NONE;
+    if (v->kind == VIEW_REPORT) {
+        if (y < FOOT) return ACT_NONE;
+        int action = v->connected ? ACT_FLOW : ACT_CHOOSE_DEVICE;
+        if (!issue_count(v)) return x < 94 ? ACT_BACK : action;
+        return x < 66 ? ACT_BACK : x < 132 ? action : ACT_DETAILS;
+    }
+    if (v->kind == VIEW_ISSUE) {
+        if (y < TOP && x < 64) return ACT_BACK;
+        if (y < FOOT) return ACT_NONE;
+        int action = v->connected ? ACT_DRILL : ACT_CHOOSE_DEVICE;
+        if (issue_count(v) == 1) return x < 95 ? ACT_BACK : action;
+        return x < 60 ? ACT_PREV : x < 140 ? action : ACT_NEXT;
+    }
     if (v->kind == VIEW_PLAIN || v->kind == VIEW_GUIDE_PLAIN) return ACT_PLAIN;
     if (v->kind == VIEW_STAFF || v->kind == VIEW_GUIDE) {
         if (y >= 39) return ACT_NONE;
@@ -613,10 +722,13 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
     if (v->kind == VIEW_LESSON || v->kind == VIEW_FINISHED || v->kind == VIEW_LESSON_ERROR) {
         if (y < FOOT) return ACT_NONE;
         if (v->kind == VIEW_LESSON_ERROR) return x < 100 ? ACT_BACK : ACT_CATALOG;
-        if (v->kind == VIEW_FINISHED) return x < 96 ? ACT_BACK : ACT_RESTART;
+        if (v->kind == VIEW_FINISHED) {
+            if (v->drill) return x < 96 ? ACT_BACK : ACT_RESTART;
+            return x < 66 ? ACT_BACK : x < 132 ? ACT_RESTART : ACT_FLOW;
+        }
         if (!v->connected) return x < 95 ? ACT_BACK : ACT_CHOOSE_DEVICE;
         if (v->paused) return x < 66 ? ACT_BACK : x < 132 ? ACT_RESTART : ACT_START;
-        return x < 95 ? ACT_BACK : ACT_START;
+        return x < 66 ? ACT_BACK : x < 132 ? ACT_START : ACT_FLOW;
     }
     if (v->kind == VIEW_READING || v->kind == VIEW_OPENING) return y >= FOOT ? ACT_BACK : ACT_NONE;
     if (v->kind == VIEW_TRANSFER_START || v->kind == VIEW_TRANSFER) return y >= FOOT ? ACT_BACK : ACT_NONE;

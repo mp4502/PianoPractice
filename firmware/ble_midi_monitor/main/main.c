@@ -20,6 +20,7 @@
 #include "sd_card.h"
 #include "live_refresh.h"
 #include "keys.h"
+#include "flow_job.h"
 
 extern void ble_store_config_init(void);
 
@@ -46,6 +47,7 @@ static const struct ble_gap_conn_params midi_connection = {
 typedef struct {
     uint32_t connection, sequence;
     uint16_t len;
+    bool finish;
     uint32_t take, rx_ms;
     uint8_t data[BLE_ATT_ATTR_MAX_LEN];
 } notification_t;
@@ -57,6 +59,7 @@ typedef struct {
 
 static QueueHandle_t packets, views, inputs, displayed, updates;
 static QueueHandle_t card_requests, card_results, presses, input_errors;
+static QueueHandle_t compare_requests, compare_results;
 static struct ble_npl_callout input_timer;
 static device_picker_t picker;
 static device_t selected;
@@ -92,6 +95,11 @@ static int64_t last_guide_draw;
 static const char *lesson_message;
 static uint32_t transfer_id;
 static transfer_info_t network;
+static flow_t *capture, *report;
+static uint32_t record_id, cursor;
+static int64_t finish_deadline;
+static bool drill;
+enum { END_OF_TAKE = 255 };
 
 typedef struct {
     uint32_t generation;
@@ -165,9 +173,19 @@ static bool guiding(void)
     return current_view == VIEW_GUIDE || current_view == VIEW_GUIDE_PLAIN;
 }
 
+static void clear_recording(void)
+{
+    flow_free(capture);
+    flow_free(report);
+    capture = report = NULL;
+    cursor = record_id = 0;
+    drill = false;
+    take = 0;
+}
+
 static void close_lesson(void)
 {
-    take = 0;
+    clear_recording();
     guide = (guide_t){0};
     paused = needs_refresh = false;
     lesson_message = NULL;
@@ -182,11 +200,17 @@ static void send_view(void)
         .visible = picker.visible, .total = picker.count, .reason = reason,
         .live = latest, .auto_open = auto_open,
     };
-    if (guiding() || current_view == VIEW_LESSON || current_view == VIEW_FINISHED) {
+    if (current_view == VIEW_FLOW || current_view == VIEW_MATCHING ||
+        current_view == VIEW_REPORT || current_view == VIEW_ISSUE) {
+        view.scores[0] = lesson->score;
+        view.connected = state == READY;
+        if (report) view.flow = flow_view(report, cursor);
+    } else if (guiding() || current_view == VIEW_LESSON || current_view == VIEW_FINISHED) {
         view.guide = guide.view;
         view.scores[0] = lesson->score;
         view.connected = state == READY;
         view.paused = paused;
+        view.drill = drill;
         view.reason = lesson_message;
     } else if (current_view == VIEW_TRANSFER) {
         view.transfer = network;
@@ -330,6 +354,12 @@ static void midi_task(void *arg)
 #endif
     for (;;) {
         if (xQueueReceive(packets, &packet, portMAX_DELAY) != pdTRUE) continue;
+        if (packet.finish) {
+            // The marker follows all notifications already received by the BLE host.
+            key_press_t end = {.take = packet.take, .pitch = END_OF_TAKE};
+            if (xQueueSend(presses, &end, 0) != pdTRUE) xQueueOverwrite(input_errors, &packet.take);
+            continue;
+        }
         if (session != packet.connection || last + 1 != packet.sequence) live_notes_reset(&notes);
         last = packet.sequence;
         session = packet.connection;
@@ -382,6 +412,10 @@ static void clear_peer(void)
 
 static void start_scan(bool reconnect)
 {
+    if (current_view == VIEW_FLOW || current_view == VIEW_MATCHING) {
+        clear_recording();
+        lesson_message = "连弹中断 请重新弹";
+    }
     if (guiding() || (lesson && paused)) {
         guide_interrupt(&guide);
         paused = true;
@@ -463,7 +497,14 @@ static void disconnected(void)
     bool rescan = state == SWITCHING;
     bool reconnect = state == READY;
     clear_peer();
-    if (rescan || reconnect) {
+    if (reconnect && (current_view == VIEW_REPORT || current_view == VIEW_ISSUE ||
+                      current_view == VIEW_MATCHING)) {
+        // A completed performance can still be reviewed with the piano off.
+        state = CHOOSING;
+        memset(&picker, 0, sizeof(picker));
+        page = 0;
+        present(current_view);
+    } else if (rescan || reconnect) {
         start_scan(reconnect);
     } else {
         state = FAILED;
@@ -538,7 +579,10 @@ static void receive_card(const card_result_t *result)
 
 static void start_guide(bool restart)
 {
-    if (restart) guide_begin(&guide, lesson);
+    if (restart) {
+        if (drill) guide_measure(&guide, lesson, flow_view(report, cursor).issue.group);
+        else guide_begin(&guide, lesson);
+    }
     paused = false;
     lesson_message = NULL;
     present(VIEW_GUIDE);
@@ -554,16 +598,111 @@ static void pause_guide(const char *message)
     present(VIEW_LESSON);
 }
 
-static void poll_keys(void)
+// The worker has its own copy of the score. It never dereferences the host's
+// lesson or mutates the screen, even if a Bluetooth reset interrupts comparison.
+static void compare_task(void *arg)
+{
+    flow_job_t job;
+    for (;;) {
+        if (xQueueReceive(compare_requests, &job, portMAX_DELAY) != pdTRUE) continue;
+        job.status = flow_compare(job.recording);
+        xQueueSend(compare_results, &job, portMAX_DELAY);
+    }
+}
+
+static void return_to_lesson(const char *message)
+{
+    clear_recording();
+    guide_begin(&guide, lesson);
+    paused = false;
+    lesson_message = message;
+    present(VIEW_LESSON);
+}
+
+static const char *flow_error(flow_status_t status)
+{
+    if (status == FLOW_EMPTY) return "未收到按键 请再试";
+    if (status == FLOW_TOO_LONG) return "连弹过长 请分段";
+    return "内存不足 请缩短曲谱";
+}
+
+static void start_flow(void)
+{
+    clear_recording();
+    guide_begin(&guide, lesson);
+    paused = false;
+    lesson_message = NULL;
+    flow_status_t status = flow_begin(lesson, &capture);
+    if (status != FLOW_OK) {
+        return_to_lesson(flow_error(status));
+        return;
+    }
+    present(VIEW_FLOW);
+    record_id = take = generation;
+}
+
+static void finish_flow(void)
+{
+    // Stop tagging new packets immediately. Wait for a FIFO marker before
+    // grading so the last chord cannot be mistaken for a missing note.
+    notification_t end = {.take = record_id, .finish = true};
+    take = 0;
+    if (xQueueSend(packets, &end, 0) != pdTRUE) {
+        return_to_lesson("输入中断 请重新弹");
+        return;
+    }
+    finish_deadline = esp_timer_get_time() / 1000 + 3000;
+    present(VIEW_MATCHING);
+}
+
+static void input_loss(void)
 {
     uint32_t lost;
-    if (xQueueReceive(input_errors, &lost, 0) == pdTRUE && take && lost == take) {
-        pause_guide("输入中断 请重弹本组");
+    if (xQueueReceive(input_errors, &lost, 0) != pdTRUE) return;
+    if (capture && record_id == lost) return_to_lesson("输入中断 请重新弹");
+    else if (take && lost == take && guiding()) pause_guide("输入中断 请重弹本组");
+}
+
+static void poll_recording(void)
+{
+    flow_job_t result;
+    if (xQueueReceive(compare_results, &result, 0) == pdTRUE) {
+        if (result.id != record_id || current_view != VIEW_MATCHING) {
+            flow_free(result.recording);
+        } else if (result.status != FLOW_OK) {
+            flow_free(result.recording);
+            return_to_lesson(flow_error(result.status));
+        } else {
+            report = result.recording;
+            record_id = 0;
+            present(VIEW_REPORT);
+        }
     }
+    if (capture && current_view == VIEW_MATCHING && esp_timer_get_time()/1000 >= finish_deadline) {
+        return_to_lesson("输入中断 请重新弹");
+    }
+}
+
+static void poll_keys(void)
+{
+    input_loss();
     // Bound each drain so a flood of notifications cannot occupy the BLE host indefinitely.
     key_press_t key;
     unsigned count = uxQueueMessagesWaiting(presses);
     while (count-- && xQueueReceive(presses, &key, 0) == pdTRUE) {
+        if (capture && key.take == record_id) {
+            if (key.pitch == END_OF_TAKE) {
+                input_loss(); // the decoder may have reported a loss just before this marker
+                if (!capture || current_view != VIEW_MATCHING) continue;
+                flow_job_t job = {.recording = capture, .id = record_id};
+                if (xQueueSend(compare_requests, &job, 0) == pdTRUE) capture = NULL;
+                else return_to_lesson("请稍后再试");
+            } else {
+                flow_status_t rc = flow_press(capture, key.pitch, key.ms);
+                if (rc != FLOW_OK) return_to_lesson(flow_error(rc));
+            }
+            continue;
+        }
         if (!take || key.take != take || !guiding()) continue;
         if (guide_press(&guide, key.pitch)) needs_refresh = true;
         if (guide.view.index == guide.view.total) {
@@ -572,6 +711,7 @@ static void poll_keys(void)
             present(VIEW_FINISHED);
         }
     }
+    poll_recording();
     int64_t now = esp_timer_get_time() / 1000;
     if (guiding() && needs_refresh && now - last_guide_draw >= 500) {
         last_guide_draw = now;
@@ -601,13 +741,41 @@ static void handle_input(const panel_input_t *in)
         request_card(0);
     } else if (current_view == VIEW_OPENING || current_view == VIEW_LESSON_ERROR) {
         if (cmd == ACT_BACK) present(VIEW_CATALOG);
+    } else if (current_view == VIEW_FLOW) {
+        if (cmd == ACT_END) finish_flow();
+        else if (cmd == ACT_BACK) return_to_lesson(NULL);
+    } else if (current_view == VIEW_REPORT || current_view == VIEW_ISSUE) {
+        if (cmd == ACT_CHOOSE_DEVICE && state == CHOOSING) {
+            start_scan(false);
+        } else if (current_view == VIEW_REPORT) {
+            if (cmd == ACT_BACK) return_to_lesson(NULL);
+            else if (cmd == ACT_FLOW && state == READY) start_flow();
+            else if (cmd == ACT_DETAILS && flow_view(report, cursor).measure) present(VIEW_ISSUE);
+        } else if (cmd == ACT_BACK) {
+            present(VIEW_REPORT);
+        } else if (cmd == ACT_DRILL && state == READY) {
+            drill = true;
+            start_guide(true);
+        } else if (cmd == ACT_NEXT || cmd == ACT_PREV) {
+            flow_summary_t s = flow_view(report, cursor).summary;
+            unsigned count = s.wrong + s.missing + s.extra;
+            cursor = (cursor + (cmd == ACT_NEXT ? 1 : count-1)) % count;
+            present(VIEW_ISSUE);
+        }
     } else if (current_view == VIEW_LESSON || current_view == VIEW_FINISHED) {
-        if (cmd == ACT_BACK) {
+        if (cmd == ACT_BACK && drill) {
+            drill = paused = false;
+            lesson_message = NULL;
+            guide_begin(&guide, lesson);
+            present(VIEW_ISSUE);
+        } else if (cmd == ACT_BACK) {
             close_lesson();
             present(VIEW_CATALOG);
         } else if (cmd == ACT_CHOOSE_DEVICE && state == CHOOSING) {
             if (picker.visible) present(VIEW_LIST);
             else start_scan(false);
+        } else if (state == READY && cmd == ACT_FLOW && !paused && !drill) {
+            start_flow();
         } else if (state == READY && (cmd == ACT_RESTART || cmd == ACT_START)) {
             start_guide(cmd == ACT_RESTART);
         }
@@ -720,7 +888,8 @@ static int subscribed(uint16_t conn, const struct ble_gatt_error *error,
         latest = (live_snapshot_t){0};
         auto_open = !lesson;
         state = READY;
-        if (lesson && guide.view.index == guide.view.total) present(VIEW_FINISHED);
+        if (report && !drill) present(VIEW_REPORT);
+        else if (lesson && guide.view.index == guide.view.total) present(VIEW_FINISHED);
         else present(lesson ? VIEW_LESSON : VIEW_READY);
     }
     return 0;
@@ -929,10 +1098,14 @@ void app_main(void)
     updates = xQueueCreate(1, sizeof(note_update_t));
     card_requests = xQueueCreate(1, sizeof(card_request_t));
     card_results = xQueueCreate(1, sizeof(card_result_t));
+    compare_requests = xQueueCreate(1, sizeof(flow_job_t));
+    compare_results = xQueueCreate(1, sizeof(flow_job_t));
     presses = xQueueCreate(256, sizeof(key_press_t));
     input_errors = xQueueCreate(1, sizeof(uint32_t));
     if (!packets || !views || !inputs || !displayed || !updates ||
         !card_requests || !card_results || !presses || !input_errors ||
+        !compare_requests || !compare_results ||
+        xTaskCreate(compare_task, "compare", 4096, NULL, 2, NULL) != pdPASS ||
         xTaskCreate(card_task, "sd_card", 8192, NULL, 2, NULL) != pdPASS ||
         xTaskCreate(touch_task, "touch", 4096, NULL, 3, NULL) != pdPASS ||
         xTaskCreate(midi_task, "midi", 4096, NULL, 4, NULL) != pdPASS ||

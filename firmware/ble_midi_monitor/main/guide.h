@@ -16,10 +16,13 @@ typedef struct {
 typedef struct {
     const lesson_t *lesson;
     guide_view_t view;
+    uint32_t first;
     bool missed;
 } guide_t;
 
 void guide_begin(guide_t *g, const lesson_t *lesson);
+// Start at the first onset of the given group’s measure and stop at its end.
+bool guide_measure(guide_t *g, const lesson_t *lesson, uint32_t group);
 // Only a new Note On with positive velocity belongs here. Returns true when
 // the target, accepted pitches or displayed error changed.
 bool guide_press(guide_t *g, uint8_t pitch);

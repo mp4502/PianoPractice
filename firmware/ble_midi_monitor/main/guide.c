@@ -9,6 +9,20 @@ void guide_begin(guide_t *g, const lesson_t *lesson)
     };
 }
 
+bool guide_measure(guide_t *g, const lesson_t *lesson, uint32_t group)
+{
+    if (group >= lesson->score.groups) return false;
+    uint16_t measure = lesson->steps[group].measure;
+    uint32_t first = group, end = group+1;
+    while (first && lesson->steps[first-1].measure == measure) --first;
+    while (end < lesson->score.groups && lesson->steps[end].measure == measure) ++end;
+    guide_begin(g, lesson);
+    g->first = first;
+    g->view.total = end-first;
+    g->view.target = lesson->steps[first];
+    return true;
+}
+
 void guide_interrupt(guide_t *g)
 {
     g->view.matched = 0;
@@ -29,7 +43,7 @@ bool guide_press(guide_t *g, uint8_t pitch)
             ++v->index;
             v->matched = 0;
             g->missed = false;
-            if (v->index < v->total) v->target = g->lesson->steps[v->index];
+            if (v->index < v->total) v->target = g->lesson->steps[g->first + v->index];
         }
         return true;
     }

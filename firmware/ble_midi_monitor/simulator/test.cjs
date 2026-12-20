@@ -1,0 +1,83 @@
+// Run the exact WebAssembly and sample files embedded in the standalone page.
+const assert = require('node:assert/strict');
+const {randomFillSync} = require('node:crypto');
+const fs = require('node:fs');
+const html = fs.readFileSync(process.argv[2], 'utf8');
+const assets = JSON.parse(html.match(/^const assets = (.*);$/m)[1]);
+const moduleBytes = Buffer.from(assets.wasm, 'base64');
+const device = new WebAssembly.Instance(new WebAssembly.Module(moduleBytes), {
+  wasi_snapshot_preview1: {
+    random_get(ptr,size) {
+      randomFillSync(new Uint8Array(device.memory.buffer,ptr,size));
+      return 0;
+    }
+  }
+}).exports;
+device._initialize();
+const frame = () => {
+  const ptr = device.frame();
+  return Buffer.from(new Uint8Array(device.memory.buffer,ptr,5000));
+};
+const state = () => {
+  const offset = device.state(), data = Buffer.from(device.memory.buffer);
+  return JSON.parse(data.toString('utf8',offset,data.indexOf(0,offset)));
+};
+function tap(x, y = 175) {
+  assert.equal(device.tap(x, y),1);
+  frame();
+}
+
+const songs = assets.songs.map((song, index) => {
+  const data = Buffer.from(song,'base64');
+  new Uint8Array(device.memory.buffer, device.input(), data.length).set(data);
+  assert.equal(device.load(index,data.length),1);
+  return JSON.parse(data);
+});
+device.choose(1);
+tap(92);
+assert.equal(state().mode,'guide');
+const initial = frame();
+device.press(48,100);
+assert.equal(state().matched,1);
+assert(!frame().equals(initial));
+device.press(66,300);
+assert.equal(state().wrong,66);
+assert.equal(state().index,0);
+device.press(60,500);
+assert.equal(state().index,1);
+device.choose(1);
+tap(169);
+const still = frame();
+assert.equal(state().mode,'flow');
+const groups = songs[1].measures.flatMap(m => m.events);
+groups.forEach((group,i) => {
+  for (const pitch of group.left.concat(group.right)) {
+    if (i===4 && pitch===45) continue;
+    device.press(i===2 && pitch===64 ? 66 : pitch, 500*i);
+  }
+  assert(frame().equals(still));
+});
+device.press(61,500*groups.length);
+tap(161);
+assert.equal(state().mode,'report');
+assert.equal(state().changes,3);
+tap(154);
+assert.equal(state().want,64);
+assert.equal(state().got,66);
+tap(169);
+assert.equal(state().want,45);
+assert.equal(state().got,255);
+tap(96);
+assert.equal(state().total,4);
+assert.equal(state().at,4);
+for (const g of groups.slice(4,8)) {
+  for (const pitch of g.right.concat(g.left)) device.press(pitch,1234);
+}
+assert.equal(state().mode,'finished');
+tap(29);
+assert.equal(state().mode,'issue');
+assert.equal(state().cursor,1);
+tap(172);
+assert.equal(state().want,255);
+assert.equal(state().got,61);
+console.log('Embedded firmware preview ' + assets.version + ' passed');
