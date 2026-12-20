@@ -234,3 +234,25 @@ static const clef_t symbols[][2] = {
     {{g14, sizeof(g14)/sizeof(uint64_t)}, {f14, sizeof(f14)/sizeof(uint64_t)}},
     {{g15, sizeof(g15)/sizeof(uint64_t)}, {f15, sizeof(f15)/sizeof(uint64_t)}},
 };
+static const uint64_t ottava_up[] = {
+    0x7c, 0xce, 0x186, 0x789987, 0x669d87, 0x3298ce, 0x33c87c, 0x7b4cfe,
+    0x3f2dc7, 0x171d83, 0x183, 0x183, 0xc6, 0x7c,
+};
+static const uint64_t ottava_down[] = {
+    0xc007c, 0xc00ce, 0xc0186, 0x769987, 0x6e9d87, 0x6698ce, 0x66cc7c, 0x334cfe,
+    0x1b2dc7, 0xe1d83, 0x183, 0x183, 0xc6, 0x7c,
+};
+static const uint64_t quindicesima_up[] = {
+    0x7f8c, 0x3f8e, 0x1f8f, 0xf1b6008c, 0xd9ff008c, 0xcd371e8c, 0x65b6318c, 0x66b6708c,
+    0xf69b600c, 0x6f9b618c, 0x63cc, 0x73cc, 0x319e, 0x1f3f,
+};
+static const uint64_t quindicesima_down[] = {
+    0x38007f8c, 0x18003f8e, 0x18001f8f, 0xf9be008c, 0x1b96f008c, 0x19d6f1e8c, 0xcdb6318c, 0xccb6708c,
+    0x66bb600c, 0x1d9b618c, 0x63cc, 0x73cc, 0x319e, 0x1f3f,
+};
+static const octave_glyph_t octave_glyphs[] = {
+    {ottava_up, 23, 14},
+    {ottava_down, 23, 14},
+    {quindicesima_up, 32, 14},
+    {quindicesima_down, 33, 14},
+};

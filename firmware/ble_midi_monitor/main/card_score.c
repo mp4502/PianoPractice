@@ -117,7 +117,7 @@ static int integer(reader_t *r, int min, int max)
     return n < min ? -1 : n;
 }
 
-static bool next_beat(reader_t *r, double *previous)
+static bool read_beat(reader_t *r, double *value)
 {
     // The exported beat is a positive decimal, relative to this measure.
     char text[32];
@@ -137,9 +137,7 @@ static bool next_beat(reader_t *r, double *previous)
         }
     }
     text[n] = 0;
-    double beat = strtod(text, NULL);
-    if (beat <= *previous) return false;
-    *previous = beat;
+    *value = strtod(text, NULL);
     return true;
 }
 
@@ -175,33 +173,47 @@ static bool pitches(reader_t *r, score_step_t *step, bool upper)
 
 static bool events(reader_t *r, card_score_t *out)
 {
-    static const char *const keys[] = {"beat", "right", "left", NULL};
+    static const char *const keys[] = {"beat", "right", "left", "grace", NULL};
     if (!take(r, '[')) return false;
     if (take(r, ']')) return true; // a measure of rests
     double previous = 0;
+    bool awaiting_main = false;
     unsigned count = 0;
     do {
         if (++count > 256 || !take(r, '{')) return false;
         unsigned seen = 0;
+        double beat = 0;
         score_step_t step = {.measure = out->measures};
         do {
             int k = field(r, keys, &seen);
             if (k < 0) return false;
             if (k == 0) {
-                if (!next_beat(r, &previous)) return false;
-                step.beat = (float)previous;
+                if (!read_beat(r, &beat)) return false;
+                step.beat = (float)beat;
+            } else if (k == 3) {
+                // Only an explicit true enables a grace attack. Keep the
+                // existing strict ordering for every ordinary onset.
+                if (peek(r) != 't') return false;
+                for (const char *p = "true"; *p; ++p) {
+                    if (r->ch != *p) return false;
+                    advance(r);
+                }
+                step.grace = true;
             } else if (!pitches(r, &step, k == 1)) {
                 return false;
             }
         } while (take(r, ','));
-        if (seen != 7 || !step.count || !take(r, '}')) return false;
+        if ((seen & 7u) != 7u || !step.count || !take(r, '}')) return false;
+        if (awaiting_main ? beat != previous : beat <= previous) return false;
+        previous = beat;
+        awaiting_main = step.grace;
         if (r->steps) {
             if (out->groups >= r->capacity) return false;
             r->steps[out->groups] = step;
         }
         ++out->groups;
     } while (take(r, ','));
-    return take(r, ']');
+    return !awaiting_main && take(r, ']');
 }
 
 static bool measures(reader_t *r, card_score_t *out)

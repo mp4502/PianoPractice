@@ -41,14 +41,17 @@
       g.bezierCurveTo(x-4,y-14,x-6,y-11,x-7,y-6);g.fill();
       dot(x-4,y-7,3.1);dot(x+10,y-12,1.5);dot(x+10,y-4,1.5);
     }
-    function staff(mid,sign,meter,ending){
-      for(let n=-2;n<=2;n++)g.fillRect(6,mid+n*8,188,1);
-      g.fillRect(6,mid-16,1,33);g.fillRect(193,mid-16,1,33);
-      if(ending){g.fillRect(188,mid-16,1,33);g.fillRect(192,mid-16,3,33);}
-      if(sign==='G')clef(20,mid+8,1.08);else bass(19,mid);
+    function staff(mid,sign,meter,ending,scale=1){
+      for(let n=-2;n<=2;n++)g.fillRect(6,Math.round(mid+n*8*scale),188,1);
+      const y=Math.round(mid-16*scale),h=Math.round(32*scale)+1;
+      for(const x of [6,193])g.fillRect(x,y,1,h);
+      if(ending){g.fillRect(188,y,1,h);g.fillRect(192,y,3,h);}
+      g.save();g.translate(7,mid);g.scale(scale,scale);
+      if(sign==='G')clef(14,8,1.07);else bass(13,0);
+      g.restore();
       if(meter){
-        text(meter.num,42,mid-7,18,'Georgia,serif',700,'center');
-        text(meter.den,42,mid+9,18,'Georgia,serif',700,'center');
+        text(meter.num,42,mid-7*scale,18*scale,'Georgia,serif',700,'center');
+        text(meter.den,42,mid+9*scale,18*scale,'Georgia,serif',700,'center');
       }
     }
     function accidental(x,y,v){
@@ -90,7 +93,7 @@
       const down=(top+bottom)/2<=mid;
       if(down)pitches.reverse();
       let previous=-999, flip=false,marked=null;
-      const d=item.d||1;
+      const d=item.grace ? .5 : (item.d||1);
       for(const p of pitches){
         const y=yFor(mid,sign,p.step);
         const adj=Math.abs(p.step-previous)===1;
@@ -99,6 +102,15 @@
         for(let k=24;k<=Math.abs(y-mid);k+=8)g.fillRect(cx-8,mid+Math.sign(y-mid)*k,17,1);
         if(p.alter || p.natural)accidental(Math.min(x,cx)-10,y,p.alter);
         head(cx,y,!plain && d>=2);
+        if(!plain && (p.held||p.tieStart)) {
+          const side=down?-1:1;
+          for(const dir of [-1,1]){
+            if(dir<0?!p.held:!p.tieStart)continue;
+            g.beginPath();g.moveTo(cx+dir*2,y+side*5);
+            g.quadraticCurveTo(cx+dir*7,y+side*9,cx+dir*11,y+side*4);
+            g.lineWidth=1.3;g.stroke();
+          }
+        }
         if(!plain && [3,1.5,.75,.375].includes(d))dot(cx+9,y-((y-mid)%8===0?4:0));
         if(p.n===focus)marked={x:cx,y};
       }
@@ -106,6 +118,7 @@
         const sx=x+(down?-4:4), a=down?top:bottom, end=down?bottom+22:top-22;
         line(sx,a,sx,end,1.5);
         const dir=down?-1:1;
+        if(item.grace)line(sx-6,end+dir*11+4,sx+6,end+dir*11-4,1.6);
         for(let i=0;i<(d<.5?2:d<1?1:0);i++){
           const t=end+dir*i*5;
           g.beginPath();g.moveTo(sx,t);g.bezierCurveTo(sx+2,t+dir*6,sx+10,t+dir*6,sx+6,t+dir*14);
@@ -128,26 +141,91 @@
       out.putImageData(image,0,0);
       canvas.setAttribute('aria-label',alt);
     }
+    // The sign covers a whole chord (or both columns of one comparison).
+    // The source pitches, MIDI note numbers and spelling are never mutated.
+    function octaveShift(sign,pitches) {
+      const steps=pitches.map(p=>p.step-middle(sign));
+      const high=Math.max(...steps),low=Math.min(...steps);
+      if(high>=19 && low>=9)return 2;
+      if(high>=10 && low>=0)return 1;
+      if(low<=-19 && high<=-9)return -2;
+      if(low<=-10 && high<=0)return -1;
+      return 0;
+    }
+    function shifted(item,octaves) {
+      return item && octaves ? {...item,pitches:item.pitches.map(p=>({...p,step:p.step-7*octaves}))} : item;
+    }
+    function octaveLine(octaves,left,right,y) {
+      if(!octaves)return;
+      const above=octaves>0, number=Math.abs(octaves)===2?'15':'8';
+      const suffix=(number==='8'?'v':'m')+(above?'a':'b');
+      const a=Math.round(left),b=Math.round(right);
+      const edge=Math.round(y)+(above?2:11),width=number==='8'?9:16;
+      g.save();
+      text(number,a,y+7,15,'Georgia,serif',700);
+      const compact=b-a<width+22;
+      if(!compact)text(suffix,a+width,y+(above?4:9),9,'Georgia,serif',700);
+      for(let x=b;x>a+width+(compact?3:14);x-=8)g.fillRect(x-4,edge,5,1);
+      g.fillRect(b,edge,1,above?7:-7);
+      g.restore();
+    }
+    // Each row may cover several consecutive columns under one dashed line.
+    // Reserve the symbol's height in screen pixels before fitting the staff.
+    function fitRow(sign,columns,top,bottom,cap=1) {
+      let above=28,below=29;
+      const runs=[];
+      let run;
+      for(const {x,octaves,items} of columns){
+        if(octaves) {
+          if(run?.octaves===octaves)run.end=x;
+          else {run={octaves,start:x,end:x};runs.push(run);}
+        } else run=null;
+        for(const item of items){
+          if(!item?.pitches?.length)continue;
+          const ys=item.pitches.map(p=>yFor(0,sign,p.step));
+          const a=Math.min(...ys),b=Math.max(...ys);
+          above=Math.max(above,12-a);below=Math.max(below,b+12);
+          if(item.d<4){
+            if(a+b<=0)below=Math.max(below,b+24);
+            else above=Math.max(above,24-a);
+          }
+        }
+      }
+      for(const {octaves,start,end} of runs) {
+        octaveLine(octaves,Math.max(26,start-29),Math.min(190,end+13),octaves>0?top:bottom-14);
+      }
+      if(runs.some(r=>r.octaves>0))top+=16;
+      if(runs.some(r=>r.octaves<0))bottom-=16;
+      const scale=Math.min(cap,(bottom-top-1)/(above+below));
+      const mid=Math.round((top+bottom+(above-below)*scale)/2);
+      return {mid,scale};
+    }
+    function drawColumn(x,row,draw) {
+      g.save();g.translate(x,row.mid);g.scale(row.scale,row.scale);
+      draw();g.restore();
+    }
     function practice(score,page) {
       paintBase();
       const p=score.pages[page],rows=p.lines.flatMap(l=>l.parts.map(part=>({l,part})));
-      const offset=rows.length===1?47:0;
+      const positions=[];
       rows.forEach(({l,part},j)=>{
-        const mid=53+95*j+offset;
         const meter=l.first && (!j || l.num!==rows[0].l.num || l.den!==rows[0].l.den || score.grand);
-        if(!score.grand||!j)text(l.label+(l.first?'':'…'),9,mid-39,12);
-        staff(mid,part.sign,meter?l:null,l.index===score.lines.length-1);
-        const min=meter?67:53, span=173-min;
-        const positions=l.columns;
-        for(const item of part.items){
-          const col=positions.indexOf(item.at);
-          const left=positions.length===1?115:min;
-          const x=Math.round(left+span*col/Math.max(1,positions.length-1));
-          group(x,mid,part.sign,item);
-        }
-        if(!part.items.length)rest(115,mid,4,true);
+        const min=meter?67:53,span=173-min;
+        const columns=part.items.map(item=>{
+          const col=l.columns.indexOf(item.at);
+          const x=l.columns.length===1?115:Math.round(min+span*col/(l.columns.length-1));
+          const octaves=octaveShift(part.sign,item.pitches);
+          return {x,octaves,items:[shifted(item,octaves)]};
+        });
+        const top=rows.length===1?28:100*j+4,bottom=rows.length===1?172:100*j+96;
+        const row=fitRow(part.sign,columns,top,bottom);
+        positions.push(row);
+        if(!score.grand||!j)text(l.label+(l.first?'':'…'),9,top+9,12);
+        staff(row.mid,part.sign,meter?l:null,l.index===score.lines.length-1,row.scale);
+        for(const {x,items} of columns)drawColumn(x,row,()=>group(0,0,part.sign,items[0]));
+        if(!part.items.length)rest(115,row.mid,4,true);
       });
-      if(score.grand && rows.length===2)g.fillRect(6,69,1,64);
+      if(score.grand && rows.length===2)g.fillRect(6,positions[0].mid,1,positions[1].mid-positions[0].mid);
       finish('原谱，第 '+p.lines.map(l=>l.label).join('、')+' 小节。'+p.events.map(e=>e.notes.map(root.InkCompare.name).join('+')).join(' '));
     }
     // Compare on a shared pitch scale, including the ledger lines of distant
@@ -177,25 +255,29 @@
         const width=Math.max(0,...notes.map(n=>n.x));
         return {notes,width};
       }
-      const rows=parts.map(({sign},i)=>{
-        const cols=[target,played].map(list=>column(list.filter(p=>p.staff===i),sign));
+      let rows=parts.map(({sign},i)=>{
+        const lists=[target,played].map(list=>list.filter(p=>p.staff===i));
+        const octaves=octaveShift(sign,lists.flat());
+        const cols=lists.map(pitches=>column(shifted({pitches},octaves).pitches,sign));
         const ys=cols.flatMap(c=>c.notes.map(p=>p.y));
-        const above=Math.max(28,...ys.map(y=>12-y)),below=Math.max(28,...ys.map(y=>12+y));
-        return {sign,cols,above,below};
+        const above=Math.max(28,...ys.map(y=>12-y)),below=Math.max(29,...ys.map(y=>12+y));
+        return {sign,cols,above,below,octaves};
       });
+      if(rows.some(r=>r.octaves))rows=rows.filter(r=>r.cols.some(c=>c.notes.length));
       const height=rows.reduce((h,r)=>h+r.above+r.below,0)+12*(rows.length-1);
-      const scale=Math.min(rows.length===1?1.75:1.33,162/height);
+      const bands=rows.filter(r=>r.octaves).length*17;
+      const scale=Math.min(rows.length===1?1.75:1.33,(162-bands)/height);
       const divider=112;
-      for(let y=7;y<166;y+=7)g.fillRect(divider,y,1,4);
-      let top=(172-height*scale)/2;
-      for(const {sign,cols,above,below} of rows) {
+      let top=(172-height*scale-bands)/2;
+      for(const {sign,cols,above,below,octaves} of rows) {
+        if(octaves>0){octaveLine(octaves,35,184,top);top+=17;}
         const mid=Math.round(top+above*scale);
-        top+=(above+below+12)*scale;
-        for(let n=-2;n<=2;n++)g.fillRect(6,Math.round(mid+n*8*scale),188,1);
-        for(const x of [6,193])g.fillRect(x,Math.round(mid-16*scale),1,Math.round(32*scale)+1);
-        g.save();g.translate(7,mid);g.scale(scale,scale);
-        if(sign==='G')clef(14,8,1.07);else bass(13,0);
-        g.restore();
+        const end=top+(above+below)*scale;
+        for(let y=Math.round(top);y+4<end;y+=7)g.fillRect(divider,y,1,4);
+        top=end;
+        if(octaves<0){octaveLine(octaves,35,184,top+3);top+=17;}
+        top+=12*scale;
+        staff(mid,sign,null,false,scale);
         cols.forEach(({notes,width},side)=>{
           const start=side?divider+2:9+26*scale,end=side?192:divider-2;
           const size=Math.min(scale,(end-start)/(width+32));
@@ -229,26 +311,24 @@
       const {parts}=score.lines[current.line];
       paintBase();
       if(mistakes.length) return guideComparison(parts,session);
-      parts.forEach((part,staffIndex)=>{
-        const sign=part.sign, mid=parts.length===1 ? 100 : 50+100*staffIndex;
-        const item=part.items.find(i=>i.at===current.at);
-        const pitches=item?.pitches||[];
-        const height=Math.max(34,...pitches.map(p=>4*Math.abs(p.step-middle(sign))+7));
-        const scale=parts.length===1 ? 1.65 : Math.min(1.27,47/height);
-        const space=8*scale;
-        for(let n=-2;n<=2;n++)g.fillRect(7,Math.round(mid+n*space),186,1);
-        g.fillRect(7,Math.round(mid-2*space),1,Math.round(4*space)+1);
-        g.fillRect(192,Math.round(mid-2*space),1,Math.round(4*space)+1);
-        g.save();
-        g.translate(0,mid);g.scale(scale,scale);
-        if(sign==='G')clef(7/scale+14,8,1.07);
-        else bass(7/scale+13,0);
-        group(100/scale,0,sign,item);
-        if(pitches.length && pitches.every(p=>matched.includes(p.n))) {
-          const x=159/scale;
-          line(x-6,0,x-2,4,2.4);line(x-2,4,x+6,-6,2.4);
+      let rows=parts.map((part,i)=>{
+        const source=part.items.find(g=>g.at===current.at);
+        const pitches=current.pitches.filter(p=>p.staff===i);
+        const item=source ? {...source,pitches} : null;
+        return {sign:part.sign,item,octaves:octaveShift(part.sign,pitches)};
+      });
+      if(rows.some(r=>r.octaves))rows=rows.filter(r=>r.item?.pitches.length);
+      rows.forEach(({sign,item,octaves},i)=>{
+        const single=rows.length===1,top=single?8:i*100+3,bottom=single?192:i*100+97;
+        const note=shifted(item,octaves);
+        const row=fitRow(sign,[{x:109,octaves:0,items:[note]}],top+(octaves>0?20:0),
+          bottom-(octaves<0?20:0),single?1.65:1.27);
+        octaveLine(octaves,57,164,octaves>0?top+7:bottom-21);
+        staff(row.mid,sign,null,false,row.scale);
+        drawColumn(109,row,()=>group(0,0,sign,note));
+        if(note?.pitches.length && note.pitches.every(p=>matched.includes(p.n))){
+          drawColumn(160,row,()=>{line(-6,0,-2,4,2.4);line(-2,4,6,-6,2.4);});
         }
-        g.restore();
       });
       const notes=p=>current.pitches.filter(v=>p.includes(v.n)).map(root.InkScore.written).join('、');
       finish('第 '+current.label+' 小节，第 '+current.beat+' 拍。应弹 '+notes(current.notes)+
@@ -266,39 +346,46 @@
       const selected=sequence.indexOf(target);
       const from=Math.max(0,Math.min(selected-2,sequence.length-5));
       const columns=sequence.slice(from,from+5);
-      const t=53,u=150;
       label('原谱',14);label('实弹',111);
       text('第 '+l.label+' 小节',190,14,12,'"Noto Sans CJK SC",sans-serif',600,'right');
       const tag=({wrong:'错音',miss:'漏音',extra:'多音'})[issue.type] ||
         ((issue.shift>0?'+':'')+issue.shift+' ms');
       text(tag,190,111,12,'"Noto Sans CJK SC",sans-serif',600,'right');
-      staff(t,sign,null,false);staff(u,sign,null,false);
-      g.fillRect(7,98,186,1);
-      for(const [j,r] of columns.entries()){
+      const pairs=columns.map((r,j)=>{
         const x=columns.length===1?114:Math.round(56+j*119/(columns.length-1));
-        const highlight=r===target;
         const original=r.a?.pitches.filter(p=>p.staff===hand)||[];
-        const item=r.a?st.items.find(g=>g.at===r.a.at):null;
+        const source=r.a?st.items.find(g=>g.at===r.a.at):null;
         const played=[];
-        let oct=0;
         for(const n of r.b?.notes||[]){
           const match=r.a?.pitches.find(p=>p.n===n);
           const change=r.edits.find(e=>e.got===n);
           if((match?.staff??partOf(r,change||{}))!==hand)continue;
-          const p=match?{...match}:pitchOf(n,original.some(q=>q.alter<0));
-          while(p.step-middle(sign)>11){p.step-=7;oct++;}
-          while(p.step-middle(sign)<-11){p.step+=7;oct--;}
-          played.push(p);
+          played.push(match||pitchOf(n,original.some(q=>q.alter<0)));
         }
-        const timed=issue.shift!=null;
-        if(item)group(x,t,sign,item,highlight?(timed?original[0]?.n:issue.want):null);
-        group(x,u,sign,{pitches:played},highlight?(timed?played[0]?.n:issue.got):null,true);
-        if(highlight && issue.type==='miss'){
-          const step=original.find(p=>p.n===issue.want)?.step??middle(sign);
-          mark(x,yFor(u,sign,step),true);
-        }
-        if(highlight && issue.type==='extra' && !item)mark(x,t,true);
-        if(oct)text(oct>0?'8va':'8vb',x,112,10,'Arial,sans-serif',600,'center');
+        const octaves=octaveShift(sign,[...original,...played]);
+        const item=source?{...source,pitches:original}:null;
+        const items=[shifted(item,octaves),shifted({pitches:played},octaves)];
+        return {x,octaves,items,highlight:r===target};
+      });
+      // A shared scale and octave mark keep the performed interval visible.
+      const top=fitRow(sign,pairs,20,91);
+      const bottom=fitRow(sign,pairs,117,188);
+      staff(top.mid,sign,null,false,top.scale);
+      staff(bottom.mid,sign,null,false,bottom.scale);
+      g.fillRect(7,98,186,1);
+      const timed=issue.shift!=null;
+      for(const {x,items:[item,played],highlight} of pairs){
+        drawColumn(x,top,()=>{
+          if(item)group(0,0,sign,item,highlight?(timed?item.pitches[0]?.n:issue.want):null);
+          if(highlight && issue.type==='extra' && !item)mark(0,0,true);
+        });
+        drawColumn(x,bottom,()=>{
+          group(0,0,sign,played,highlight?(timed?played.pitches[0]?.n:issue.got):null,true);
+          if(highlight && issue.type==='miss'){
+            const step=item?.pitches.find(p=>p.n===issue.want)?.step??middle(sign);
+            mark(0,yFor(0,sign,step),true);
+          }
+        });
         if(highlight){
           g.beginPath();g.moveTo(x-4,93);g.lineTo(x+4,93);g.lineTo(x,98);g.closePath();g.fill();
         }

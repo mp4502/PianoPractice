@@ -33,6 +33,33 @@ const songs = assets.songs.map((song, index) => {
   assert.equal(device.load(index,data.length),1);
   return JSON.parse(data);
 });
+// The renderer writes high notes one octave down, while the matcher
+// still requires the source MIDI pitches. Two grace notes share one beat.
+const high = {version:1,title:'Octaves',bpm:92,measures:[{number:1,time:[3,4],events:[
+  {beat:1,right:[91,95],left:[]},
+  {beat:3,right:[74],left:[],grace:true},
+  {beat:3,right:[76],left:[],grace:true},
+  {beat:3,right:[78],left:[38]}
+]}]};
+const highData=Buffer.from(JSON.stringify(high));
+new Uint8Array(device.memory.buffer, device.input(),highData.length).set(highData);
+assert.equal(device.load(3,highData.length),1);
+device.choose(3);
+tap(92);
+assert.deepEqual(state().octaves,[1,0]);
+device.press(79,100);
+assert.equal(state().index,0);
+assert.equal(state().wrong,79);
+assert.deepEqual(state().octaves,[1,0]);
+device.press(91,300);
+device.press(95,315);
+assert.equal(state().index,1);
+assert.deepEqual(state().octaves,[0,0]);
+device.press(74,500);
+device.press(76,600);
+device.press(38,735);
+device.press(78,745);
+assert.equal(state().mode,'finished');
 device.choose(1);
 tap(92);
 assert.equal(state().mode,'guide');

@@ -26,6 +26,12 @@ try {
     wasm: encode(wasm),
     songs: ['01','02','03'].map(n => encode('../sdcard/scores/' + n + '.json'))
   };
+  // Optional local v1 score for a preselected offline practice page.
+  if (process.argv[3]) {
+    const data = fs.readFileSync(path.resolve(process.argv[3]));
+    if (data.length > 512*1024 || JSON.parse(data.toString('utf8')).version !== 1) throw Error('Expected a v1 card score');
+    assets.songs.push(data.toString('base64'));
+  }
   const code = ['../../../compare.js','../../../score.js','../../../audio.js','app.js']
     .map(name => read(name)).join('\n');
   const html = read('preview.html.in')

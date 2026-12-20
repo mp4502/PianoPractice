@@ -2,6 +2,7 @@
 // filesystem access. The display, touch hit areas and grading come from main/.
 #define _GNU_SOURCE
 #include "panel.h"
+#include "staff.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -161,6 +162,14 @@ EXPORT("state") const char *state(void)
     if (view.kind == VIEW_ISSUE) mode = "issue";
     flow_view_t info = recording ? flow_view(recording, cursor) : (flow_view_t){0};
     const guide_view_t *g = &guide.view;
+    int upper = 0, lower = 0;
+    if (view.kind == VIEW_GUIDE || view.kind == VIEW_GUIDE_PLAIN) {
+        bool plain = view.kind == VIEW_GUIDE_PLAIN;
+        staff_layout_t layout = g->wrong_count ? staff_compare_layout(g, plain).expected
+                                               : staff_target_layout(&g->target, plain);
+        upper = layout.upper_mark.octaves;
+        lower = layout.lower_mark.octaves;
+    }
     char mistakes[STEP_NOTES * 4 + 1] = {0};
     for (unsigned i = 0; i < g->wrong_count; ++i) {
         size_t used = strlen(mistakes);
@@ -168,10 +177,10 @@ EXPORT("state") const char *state(void)
     }
     snprintf(json, sizeof(json),
              "{\"mode\":\"%s\",\"song\":%u,\"plain\":%d,\"drill\":%d,\"index\":%u,\"total\":%u,"
-             "\"at\":%u,\"matched\":%u,\"wrong\":%d,\"mistakes\":[%s],\"errors\":%u,\"cursor\":%u,\"group\":%u,"
+             "\"at\":%u,\"matched\":%u,\"wrong\":%d,\"mistakes\":[%s],\"octaves\":[%d,%d],\"errors\":%u,\"cursor\":%u,\"group\":%u,"
              "\"want\":%u,\"got\":%u,\"position\":%d,\"changes\":%u,\"played\":%u,\"error\":\"%s\"}",
              mode, selected, view.kind==VIEW_GUIDE_PLAIN, view.drill, (unsigned)g->index,
-             (unsigned)g->total, (unsigned)(guide.first+g->index), g->matched, guide_wrong(g), mistakes,
+             (unsigned)g->total, (unsigned)(guide.first+g->index), g->matched, guide_wrong(g), mistakes, upper, lower,
              (unsigned)g->errors, cursor, info.issue.group, info.issue.want, info.issue.got,
              info.issue.position, (unsigned)(info.summary.wrong+info.summary.missing+info.summary.extra),
              info.summary.played, view.reason ? view.reason : "");

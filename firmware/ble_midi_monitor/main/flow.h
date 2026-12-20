@@ -24,6 +24,7 @@ typedef struct {
     flow_issue_t issue;
     uint16_t measure;
     float beat;
+    bool grace;
 } flow_view_t;
 
 // A recording owns its reference copy. It is safe to leave the screen or

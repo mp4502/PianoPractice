@@ -7,7 +7,16 @@ typedef struct {
     bool sharp, treble;
 } staff_pitch_t;
 
+// Positive signs are above the staff (8va, 15ma), negative below (8vb, 15mb).
+// They change only the written position. The sounding pitch remains unchanged.
 typedef struct {
+    int octaves, y;
+} octave_mark_t;
+
+enum { STAFF_TREBLE = 1, STAFF_BASS = 2, STAFF_BOTH = 3 };
+typedef struct {
+    unsigned visible;
+    octave_mark_t upper_mark, lower_mark;
     int gap;       // staff line spacing, pixels
     int treble_y;  // top (F5) line
     int bass_y;    // top (A3) line

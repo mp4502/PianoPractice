@@ -257,6 +257,7 @@ flow_view_t flow_view(const flow_t *f, uint32_t cursor)
         v.issue = f->issues[cursor];
         v.measure = f->steps[v.issue.group].measure;
         v.beat = f->steps[v.issue.group].beat;
+        v.grace = f->steps[v.issue.group].grace;
     }
     return v;
 }

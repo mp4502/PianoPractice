@@ -126,6 +126,16 @@ static void test_chord_feedback(void)
 int main(void)
 {
     test_loaded_song();
+    lesson_t *high = calloc(1,sizeof(*high)+sizeof(score_step_t));
+    assert(high);
+    high->score.groups = 1;
+    high->steps[0] = (score_step_t){.measure=1,.upper=3,.count=2,.notes={91,95}};
+    guide_t g;
+    guide_begin(&g,high);
+    assert(guide_press(&g,79) && !g.view.index && !g.view.matched); // written G5 under 8va
+    assert(guide_press(&g,91) && !g.view.index && g.view.matched == 1);
+    assert(guide_press(&g,95) && g.view.index == 1 && g.view.errors == 1);
+    free(high);
     test_chord_feedback();
     test_crossing_and_unison();
     puts("Lesson loading and guide tests passed");

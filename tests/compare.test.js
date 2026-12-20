@@ -77,3 +77,13 @@ test('MIDI adapter only records positive-velocity Note On events and disconnects
  assert.deepEqual(seen,[[60,25],[64,25]]);
  await handlers.midiclick();assert.equal(port.onmidimessage,null);assert.equal(closed,true);
 });
+
+test('grace notes retain pitch checks but cannot anchor or shift a fixed tempo',()=>{
+ const score=[{notes:[91],time:-.125,grace:true},{notes:[95],time:0},{notes:[93],time:1}];
+ const played=[{notes:[91],ms:0},{notes:[95],ms:350},{notes:[93],ms:1350}];
+ assert.deepEqual(align(score,played,{bpm:60}).issues,[]);
+ played[0].notes=[79];
+ assert.deepEqual(align(score,played,{bpm:60}).issues.map(i=>i.type),['wrong']);
+ played[2].ms=1520;
+ assert.deepEqual(align(score,played,{bpm:60}).issues.map(i=>i.type),['wrong','late']);
+});

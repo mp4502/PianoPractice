@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>谱架 · MusicXML 与八度线测试</title>
+<style>
+body{max-width:760px;margin:2rem auto;font:16px/1.6 system-ui;padding:0 1rem}
+canvas{image-rendering:pixelated;margin-right:12px} [data-status=pass]{color:#07624b} [data-status=fail]{color:#b42a16}
+</style>
+<h1>音域、倚音与延音测试</h1>
+<p id="result">正在检查</p>
+<div id="screens"></div>
+<script src="../compare.js"></script>
+<script src="../score.js"></script>
+<script src="../practice.js"></script>
+<script src="../engrave.js"></script>
+<script>
+'use strict';
+const result=document.getElementById('result');
+function assert(ok,message){if(!ok)throw Error(message);}
+function eq(actual,expected,message){
+  assert(JSON.stringify(actual)===JSON.stringify(expected),message);
+}
+const score=measures=>InkScore.readXml('<score-partwise><part id="P">'+measures.map((body,i)=>
+  '<measure number="'+(i+1)+'">'+body+'</measure>').join('')+'</part></score-partwise>');
+const note=(name,options='')=>'<note>'+options+'<pitch><step>'+name[0]+'</step><octave>'+name[1]+
+  '</octave></pitch>'+(options.includes('<grace')?'':'<duration>1</duration>')+'</note>';
+const makeCanvas=()=>{
+  const c=document.createElement('canvas');
+  c.height=c.width=200;
+  document.getElementById('screens').append(c);
+  return c;
+};
+const snapshot=c=>c.getContext('2d').getImageData(0,0,200,200).data;
+function dashedBracket(c){
+  const pixels=snapshot(c);
+  const ink=(x,y)=>pixels[(y*200+x)*4]<100;
+  for(let y=1;y<90;y++){
+    for(let x=60;x<195;x++){
+      if(!ink(x,y)||!ink(x,y+5))continue;
+      // At least three dashes separated by white gaps plus a downward hook.
+      if([0,8,16].every(d=>ink(x-d,y)&&ink(x-d-3,y)&&!ink(x-d-6,y)))return true;
+    }
+  }
+  return false;
+}
+try{
+  const high=score([note('G6')+note('B6','<chord/>')+note('A6')]);
+  const original=InkScore.exportCard(high);
+  eq(high.events.map(e=>e.notes),[[91,95],[93]],'高音和弦被移调');
+  const guide=new InkPractice.Guide(high.events);
+  const target=makeCanvas(),pair=makeCanvas(),page=makeCanvas(),review=makeCanvas();
+  InkEngraver(target).guide(high,guide);
+  assert(dashedBracket(target),'逐音谱面缺少 8va 虚线');
+  guide.press(79,0);
+  assert(guide.index===0 && guide.wrong===79,'低八度误判为命中');
+  InkEngraver(pair).guide(high,guide);
+  assert(dashedBracket(pair),'对照谱面缺少跨列虚线');
+  guide.press(91,300);guide.press(95,315);
+  eq(guide.pending,[93],'按实际音高无法进入下一组');
+  InkEngraver(page).practice(high,0);
+  assert(dashedBracket(page),'原谱缺少八度线');
+  const comparison=InkCompare.align(high.events,[{notes:[79,95]},{notes:[93]}]);
+  InkEngraver(review).review(high,comparison,comparison.issues[0],'低一个八度');
+  assert(dashedBracket(review),'复盘缺少八度线');
+  assert(InkScore.exportCard(high)===original,'显示八度线改变了导出内容');
+  eq(score([note('A0')+note('C8','<chord/>')]).events[0].notes,[21,108],'钢琴两端的琴键应保留');
+  for(const pitch of ['G0','D8']){
+    let message='';
+    try{score([note(pitch)]);}catch(e){message=e.message;}
+    assert(message.includes('第 1 小节') && message.includes(pitch) && message.includes('A0–C8'),'越界错误应给出具体音高');
+  }
+  const grace='<grace slash="yes"/>';
+  const start='<tie type="start"/><notations><tied type="start"/></notations>';
+  const stop='<tie type="stop"/><notations><tied type="stop"/></notations>';
+  const linked=score([note('D5',grace)+note('E5',grace)+note('F5',start)+
+    '<backup><duration>1</duration></backup>'+note('D3','<staff>2</staff>'),
+    note('F5','<tie type="stop"/><tie type="start"/>'),
+    note('F5',stop)+note('A5','<chord/>')]);
+  const m=JSON.parse(InkScore.exportCard(linked)).measures;
+  eq(m[0].events,[
+    {beat:1,right:[74],left:[],grace:true},
+    {beat:1,right:[76],left:[],grace:true},
+    {beat:1,right:[77],left:[50]}],'连续倚音与两手主音次序不符');
+  eq(m[1].events,[],'整小节延音被重复计算');
+  eq(m[2].events,[{beat:1,right:[81],left:[]}],'和弦中延音与新起音未分开');
+  eq(linked.events.map(e=>e.time),[-.25,-.125,0,2],'倚音改变了主音的拍点');
+  result.dataset.status='pass';
+  result.textContent='通过。下方依次为逐音、错八度对照、原谱和复盘。';
+}catch(e){
+  result.dataset.status='fail';
+  result.textContent=e.message;
+  throw e;
+}
+</script>
+</html>

@@ -11,6 +11,7 @@ typedef struct {
     float beat;
     uint16_t measure, upper;
     uint8_t count, notes[STEP_NOTES];
+    bool grace; // separate attack just before the main note at the same beat
 } score_step_t;
 
 typedef struct {

@@ -102,3 +102,18 @@ test('bundled single and grand card examples match the web exporter',()=>{
     assert.equal(fs.readFileSync(file,'utf8').trim(),exportCard(demo(grand)));
   }
 });
+
+test('unmetered grace attacks precede the main beat and never replace it',()=>{
+  const score=demo(),first=score.events[0];
+  const grace={...first,grace:true,pitches:[{staff:0,n:95}]};
+  const events=[grace,grace,first];
+  const cardScore=card({...score,events});
+  assert.deepEqual(cardScore.measures[0].events,[
+    {beat:1,right:[95],left:[],grace:true},
+    {beat:1,right:[95],left:[],grace:true},
+    {beat:1,right:[60],left:[]}
+  ]);
+  assert.throws(()=>card({...score,events:[grace]}),/倚音/);
+  assert.throws(()=>card({...score,events:[grace,score.events[1]]}),/拍点/);
+  assert.throws(()=>card({...score,events:[first,first]}),/拍点/);
+});

@@ -67,8 +67,8 @@
     rows.reverse();
     const bpm=Number(options.bpm);
     if(bpm>=20 && bpm<=300) {
-      const ref=rows.find(r=>r.a && r.b);
-      if(ref) for(const r of rows) if(r.a && r.b) {
+      const ref=rows.find(r=>r.a && !r.a.grace && r.b);
+      if(ref) for(const r of rows) if(r.a && !r.a.grace && r.b) {
         const shift=Math.round((r.b.ms-ref.b.ms) - (r.a.time-ref.a.time)*60000/bpm);
         if(Number.isFinite(shift) && Math.abs(shift)>120) r.edits.push({type:shift<0?'early':'late',shift});
       }

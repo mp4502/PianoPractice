@@ -6,6 +6,7 @@
 #define START "{\"version\":1,\"title\":\"示例\",\"bpm\":80,\"measures\":["
 #define BAR "{\"number\":1,\"time\":[4,4],\"events\":["
 #define CHORD "{\"beat\":1,\"left\":[48],\"right\":[60,64]}"
+#define GRACE "{\"grace\":true,\"right\":[95],\"beat\":1,\"left\":[]}"
 #define END "]}]}"
 #define GOOD START BAR CHORD END
 
@@ -24,9 +25,28 @@ static bool read_text(const char *json, size_t n, size_t padding)
 
 int main(void)
 {
+    // A run of unmetered grace attacks and its main chord share one beat.
+    const char *graces = START BAR GRACE "," GRACE "," CHORD END;
+    assert(read_text(graces, strlen(graces), 0));
+    FILE *grace_file = tmpfile();
+    assert(grace_file && fputs(graces, grace_file) >= 0);
+    rewind(grace_file);
+    card_score_t grace_score;
+    score_step_t attacks[3];
+    assert(card_score_decode(grace_file, &grace_score, attacks, 3));
+    assert(grace_score.groups == 3 && attacks[0].grace && attacks[1].grace && !attacks[2].grace);
+    assert(attacks[0].notes[0] == 95 && attacks[0].beat == attacks[2].beat);
+    assert(!fclose(grace_file));
     const char *bad[] = {
         "", "{}", "[]", GOOD "x",
         START BAR END, START BAR CHORD "," CHORD END,
+        START BAR GRACE END, START BAR GRACE "," GRACE END,
+        START BAR GRACE ",{\"beat\":2,\"left\":[],\"right\":[91]}" END,
+        START BAR CHORD "," GRACE "," CHORD END,
+        START BAR "{\"grace\":false,\"beat\":1,\"left\":[],\"right\":[90]}" END,
+        START BAR "{\"grace\":1,\"beat\":1,\"left\":[],\"right\":[90]}," CHORD END,
+        START BAR "{\"grace\":t rue,\"beat\":1,\"left\":[],\"right\":[90]}," CHORD END,
+        START BAR "{\"grace\":true,\"beat\":1,\"right\":[90]}," CHORD END,
         START BAR "{\"beat\":1,\"left\":[],\"right\":[]}" END,
         START BAR "{\"beat\":1,\"left\":[60]}" END,
         START BAR "{\"beat\":1,\"left\":[60],\"left\":[],\"right\":[61]}" END,

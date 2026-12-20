@@ -1,4 +1,4 @@
-"""Rasterize just the G and F clefs for each staff spacing, using Pillow."""
+"""Rasterize the clefs and octave signs from Noto Music using Pillow."""
 import sys
 from pathlib import Path
 from PIL import ImageFont
@@ -22,5 +22,29 @@ lines.append('static const clef_t symbols[][2] = {')
 for n in range(3, 16):
     lines.append('    {{g%d, sizeof(g%d)/sizeof(uint64_t)}, {f%d, sizeof(f%d)/sizeof(uint64_t)}},'
                  % (n,n,n,n))
+lines.append('};')
+# Crop the glyph bearings. An octave mark is accompanied by a dashed
+# bracket in staff.c, so the visible ink box determines its position.
+font = ImageFont.truetype(path, 38)
+octaves = []
+for glyph, name in [('𝄶', 'ottava_up'), ('𝄷', 'ottava_down'), ('𝄸', 'quindicesima_up'), ('𝄹', 'quindicesima_down')]:
+    mask = font.getmask(glyph, mode='L')
+    rows = [sum(1 << x for x in range(mask.size[0]) if mask[y*mask.size[0]+x] >= 93)
+            for y in range(mask.size[1])]
+    while not rows[0]:
+        rows.pop(0)
+    while not rows[-1]:
+        rows.pop()
+    while not any(row & 1 for row in rows):
+        rows = [row >> 1 for row in rows]
+    width = max(rows).bit_length()
+    assert width <= 64
+    lines.append(f'static const uint64_t {name}[] = {{')
+    for start in range(0, len(rows), 8):
+        lines.append('    ' + ', '.join(hex(n) for n in rows[start:start+8]) + ',')
+    lines.append('};')
+    octaves.append(f'    {{{name}, {width}, {len(rows)}}},')
+lines.append('static const octave_glyph_t octave_glyphs[] = {')
+lines.extend(octaves)
 lines.append('};')
 (Path(__file__).resolve().parents[1] / 'main' / 'clefs.h').write_text('\n'.join(lines) + '\n')

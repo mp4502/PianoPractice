@@ -44,6 +44,26 @@ static void position_and_counts(void)
     flow_free(f);
 }
 
+static void grace_and_drill(void)
+{
+    lesson_t *song = piece(3);
+    song->steps[0].grace = true;
+    song->steps[1].beat = 1;
+    flow_t *f;
+    assert(flow_begin(song, &f) == FLOW_OK);
+    assert(flow_press(f,61,0) == FLOW_OK);
+    assert(flow_press(f,62,300) == FLOW_OK);
+    assert(flow_compare(f) == FLOW_OK);
+    flow_view_t v = flow_view(f,0);
+    assert(v.summary.missing == 1 && v.issue.group == 0 && v.grace && v.beat == 1);
+    guide_t drill;
+    assert(guide_measure(&drill, song, v.issue.group) && drill.view.target.grace);
+    assert(guide_press(&drill,60) && !drill.view.target.grace);
+    assert(guide_press(&drill,61) && drill.view.index == drill.view.total);
+    flow_free(f);
+    free(song);
+}
+
 static void chords(void)
 {
     lesson_t *song = piece(3);
@@ -196,6 +216,7 @@ int main(int argc, char **argv)
         return 0;
     }
     position_and_counts();
+    grace_and_drill();
     chords();
     limits();
     take_and_drill();

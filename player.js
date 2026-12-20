@@ -21,7 +21,7 @@
   const finished=()=>stepping() && !state.guide.current;
   const recording=()=>state.mode==='flow' && state.take.keys.length>0;
   const timing=()=>state.mode==='flow' && el.timing.checked;
-  const locationOf=e=>'第 '+e.label+' 小节 · 第 '+Number(e.beat.toFixed(2))+' 拍';
+  const locationOf=e=>'第 '+e.label+' 小节 · 第 '+Number(e.beat.toFixed(2))+' 拍'+(e.grace?'前的倚音':'');
   const spell=(event,n)=> {
     const p=event.pitches.find(p=>p.n===n);
     return p?written(p):name(n);
@@ -76,19 +76,19 @@
   // For the two-hand demo the keyboard includes the bass register.
   const narrow=matchMedia('(max-width: 700px)');
   const span=()=>state.score.grand&&!narrow.matches?3:2;
-  const base=()=>12*(state.octave+1);
+  const base=()=>Math.max(21,12*(state.octave+1));
   const visible=n=>n>=base() && n<=base()+span()*12;
   function ensureVisible() {
     state.octave=Math.min(state.octave,8-span());
     if (!stepping() || !el.highlight.checked) return;
     const needed=state.guide.pending;
     if (needed.length && !needed.some(visible)) {
-      state.octave=Math.min(8-span(),Math.max(1,Math.floor(needed[0]/12)-1));
+      state.octave=Math.min(8-span(),Math.max(0,Math.floor(needed[0]/12)-1));
     }
   }
   function keyboard() {
     const first=base(),last=first+span()*12;
-    el.lower.disabled=state.octave<=1;
+    el.lower.disabled=state.octave<=0;
     el.higher.disabled=state.octave>=8-span();
     el.octave.textContent=name(first)+' – '+name(last);
     const range=first+'-'+last;
@@ -136,7 +136,7 @@
     el.measure.textContent=(state.drill?'重练 · ':'')+locationOf(e);
     el.progress.textContent=g.index+' / '+state.events.length+' 组';
     el.bar.max=state.events.length;el.bar.value=g.index;
-    el.targetLabel.textContent=g.matched.length?'还需弹':'应弹';
+    el.targetLabel.textContent=g.matched.length?'还需弹':e.grace?'倚音':'应弹';
     el.notes.textContent=pending.map(n=>spell(e,n)).join(' + ');
     el.notes.classList.toggle('many',pending.length>2);
     el.hint.classList.toggle('bad',g.wrong!==null);

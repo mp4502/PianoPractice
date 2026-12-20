@@ -453,8 +453,8 @@ static void flow_screen(const panel_view_t *v)
               false, true, true);
         snprintf(text, sizeof(text), "%u / %u", (unsigned)v->flow.cursor+1, count);
         label(123, 17, 76, text, true, true, true);
-        snprintf(text, sizeof(text), "第 %u 小节  第 %.4g 拍%s", v->flow.measure, (double)v->flow.beat,
-                 e->position < 0 ? "前" : e->position > 0 ? "后" : "");
+        snprintf(text, sizeof(text), "第 %u 小节  第 %.4g 拍%s%s", v->flow.measure, (double)v->flow.beat,
+                 v->flow.grace ? "倚音" : "", e->position < 0 ? "前" : e->position > 0 ? "后" : "");
         note(58, text);
         box(99, 77, 1, 60, true);
         label(1, 88, 96, "应弹", true, true, true);
@@ -608,7 +608,7 @@ static void guide_screen(const panel_view_t *v)
         note(189, lines[1]);
     } else {
         rounded(5, 167, 190, 30, 7, true);
-        label(7, 182, 42, g->matched ? "还差" : "应弹", true, true, false);
+        label(7, 182, 42, g->matched ? "还差" : g->target.grace ? "倚音" : "应弹", true, true, false);
         box(50, 174, 1, 16, false);
         label(53, 182, 140, lines[0], false, true, false);
     }

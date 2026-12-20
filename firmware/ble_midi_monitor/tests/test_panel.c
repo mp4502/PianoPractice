@@ -416,6 +416,27 @@ static void test_comparison(void)
     check_comparison(g, false);
     check_comparison(g, true);
     check_frame(&v);
+    // A high chord in a single part uses the idle staff's space. The
+    // cross-staff comparison must still show both clefs if the error is low.
+    *g = (guide_view_t){.total=2,
+        .target={.measure=1, .count=2, .notes={91,95}, .upper=3},
+        .wrong_count=1, .wrong={93}, .matched=1};
+    p = staff_compare_layout(g, false);
+    assert(p.expected.visible == STAFF_TREBLE && p.actual.visible == STAFF_TREBLE);
+    assert(p.expected.gap == 10 && p.expected.pitch[0].y == p.actual.pitch[0].y);
+    assert(p.expected.upper_mark.octaves == 1 && p.actual.upper_mark.octaves == 1);
+    assert(p.expected.pitch[1].y == p.expected.treble_y - 3*p.expected.gap/2);
+    assert(p.expected.pitch[0].y == p.expected.treble_y - p.expected.gap/2);
+    check_comparison(g, false);
+    g->wrong[0] = 38;
+    p = staff_compare_layout(g, false);
+    assert(p.expected.visible == STAFF_BOTH && p.actual.visible == STAFF_BOTH);
+    check_comparison(g, true);
+    g->target = (score_step_t){.measure=1, .count=2, .notes={21,23}};
+    g->wrong[0] = 24;
+    p = staff_compare_layout(g, false);
+    assert(p.actual.visible == STAFF_BASS);
+    check_comparison(g, false);
     // A deliberately impossible hand crossing plus the MIDI range limits.
     *g = (guide_view_t){.total=1,
         .target={.measure=1, .count=4, .notes={21,22,107,108}, .upper=5},
@@ -423,6 +444,68 @@ static void test_comparison(void)
     check_comparison(g, false);
     check_comparison(g, true);
     check_frame(&v);
+}
+
+static bool black(const uint8_t *image, int x, int y)
+{
+    assert(x >= 0 && x < PANEL_WIDTH && y >= 0 && y < PANEL_WIDTH);
+    return !(image[(y*PANEL_WIDTH + x)/8] & (0x80 >> (x%8)));
+}
+
+static void test_octave_lines(void)
+{
+    // A one-octave marking moves a whole chord by seven diatonic steps,
+    // without changing the displayed pitch names or the comparison scale.
+    panel_view_t v = {.kind=VIEW_GUIDE, .connected=true,
+        .guide={.total=3, .target={.measure=1,.count=2,.notes={91,95},.upper=3}}};
+    score_step_t *target = &v.guide.target;
+    uint8_t pixels[PANEL_BYTES];
+    for (int plain=0; plain<=1; ++plain) {
+        staff_layout_t s = staff_target_layout(target, plain);
+        assert(s.upper_mark.octaves == 1 && !s.lower_mark.octaves);
+        assert(s.visible == STAFF_TREBLE && s.pitch[1].y < s.pitch[0].y);
+        assert(s.upper_mark.y >= (plain ? 2 : 31));
+        assert(s.upper_mark.y + 14 < s.pitch[1].y);
+        memset(pixels, 255, sizeof pixels);
+        staff_target(pixels, target, 0, plain);
+        int y = s.upper_mark.y + 2;
+        assert(black(pixels,165,y) && black(pixels,165,y+7));
+        assert(black(pixels,156,y) && !black(pixels,159,y)); // dash and gap
+        assert(black(pixels,s.pitch[0].x-8,s.treble_y-s.gap));
+        assert(target->notes[0] == 91 && target->notes[1] == 95);
+    }
+    check_frame(&v);
+    v.guide.wrong_count = 1;
+    v.guide.wrong[0] = 79; // G5 instead of G6
+    staff_comparison_t p = staff_compare_layout(&v.guide, false);
+    assert(p.expected.upper_mark.octaves == 1 && p.actual.upper_mark.octaves == 1);
+    assert(p.actual.pitch[0].y-p.expected.pitch[0].y == 7*p.expected.gap/2);
+    check_frame(&v);
+    v.kind = VIEW_GUIDE_PLAIN;
+    check_frame(&v);
+    v.kind = VIEW_GUIDE;
+    v.guide.wrong_count = 0;
+    *target = (score_step_t){.measure=2,.count=2,.notes={21,24}};
+    staff_layout_t low = staff_target_layout(target,false);
+    assert(low.visible == STAFF_BASS && low.lower_mark.octaves == -1);
+    assert(low.lower_mark.y > low.pitch[0].y && low.lower_mark.y+14 <= 163);
+    check_frame(&v);
+    *target = (score_step_t){.measure=3,.count=2,.notes={38,108},.upper=2};
+    staff_layout_t both = staff_target_layout(target,false);
+    assert(both.upper_mark.octaves == 2 && both.lower_mark.octaves == 0);
+    assert(both.visible == STAFF_BOTH);
+    check_frame(&v);
+    *target = (score_step_t){.measure=3,.count=2,.notes={60,91},.upper=3};
+    assert(staff_target_layout(target,false).upper_mark.octaves == 0);
+    *target = (score_step_t){.measure=3,.count=1,.notes={78},.upper=1,.grace=true};
+    check_frame(&v);
+    // This crossed score plus the full incoming MIDI range reaches the
+    // minimum gap. A marking may never push a pitch into the captions.
+    v.guide = (guide_view_t){.total=1,
+        .target={.measure=1,.count=8,.upper=13,.notes={32,39,41,48,71,88,98,101}},
+        .matched=3, .wrong_count=8, .wrong={1,11,18,27,55,74,82,127}};
+    check_comparison(&v.guide,false);
+    check_comparison(&v.guide,true);
 }
 
 int main(int argc, char **argv)
@@ -437,6 +520,7 @@ int main(int argc, char **argv)
     test_transfer();
     test_flow();
     test_comparison();
+    test_octave_lines();
     if (!preview) {
         puts("Panel tests passed");
     }

@@ -39,10 +39,14 @@
         const line={...bar,index:lines.length,columns,first:start===0,last:stop===positions.length,events:[],
           parts:bar.parts.map(p=>({...p,items:p.items.filter(x=>columns.includes(x.at))}))};
         for(const at of columns) {
-          const notes=bar.parts.flatMap((p,staff)=>p.items.filter(g=>g.at===at).flatMap(g=>g.pitches.map(x=>({...x,staff}))));
+          const items=bar.parts.flatMap((p,staff)=>p.items.filter(g=>g.at===at).map(g=>({g,staff})));
+          // A tie's stop has a written head, but it is not a fresh key press.
+          const notes=items.flatMap(({g,staff})=>g.pitches.filter(p=>!p.held).map(p=>({...p,staff})));
           if(!notes.length)continue;
-          const event={line:line.index,bar:bar.id,label:bar.label,at,beat:1+at*bar.den/4,time:bar.start+at,
+          const anchor=items[0].g.anchor;
+          const event={line:line.index,bar:bar.id,label:bar.label,at,beat:1+(anchor??at)*bar.den/4,time:bar.start+at,
                        pitches:notes,notes:sorted(notes.map(v=>v.n))};
+          if(anchor!==undefined)event.grace=true;
           events.push(event);line.events.push(event);
         }
         lines.push(line);start=stop;
@@ -56,6 +60,28 @@
     }
     return {title,tempo,lines,pages,events,grand};
   }
+  // Grace notes have no duration in the XML clock. Give them separate display
+  // and audition slots just before the written beat, leaving both hands and
+  // every measured onset at the exact original position.
+  function placeGraces(groups,previous,invalid) {
+    const items=groups.flat();
+    if(!items.some(g=>g.grace))return;
+    const anchors=sorted(items.map(g=>g.at));
+    for(const at of anchors) {
+      const runs=groups.map(list=>list.filter(g=>g.grace && g.at===at));
+      const count=Math.max(...runs.map(run=>run.length));
+      if(count) {
+        const main=items.some(g=>g.at===at && !g.grace && g.pitches.some(p=>!p.held));
+        if(!main)invalid('的倚音后没有对应的主音。');
+        const spacing=Math.min(1/8,(at-previous)/(count+1));
+        for(const run of runs)run.forEach((g,i)=>{
+          g.anchor=at;
+          g.at=at-(run.length-i)*spacing;
+        });
+      }
+      previous=at;
+    }
+  }
   function readXml(src,fileTitle='练习曲') {
     const doc=xmlRoot(src);
     if(doc.localName!=='score-partwise')throw Error('请选择按声部保存的 MusicXML（score-partwise）。');
@@ -63,7 +89,8 @@
     if(parts.length!==1)throw Error('请选择单个钢琴声部，可包含高低音两行。多乐器请先分谱。');
     const title=val(one(doc,'work'),'work-title')||val(doc,'movement-title')||fileTitle;
     let divisions=1,num=4,den=4,clock=0,staves=1,bpm=0;
-    const clefs=['G','F'],bars=[];
+    const clefs=['G','F'],bars=[],ties=new Map();
+    let lastPosition=-Infinity;
     const measures=each(parts[0],'measure');
     if(measures.length>1500) throw Error('请截取不超过 1500 小节的片段。');
     for(const m of measures){
@@ -104,37 +131,59 @@
           if(![0,1].includes(staff))invalid('超过两个谱表。');
           staves=Math.max(staves,staff+1);
           if(groups[staff].length>=128)invalid('音符过密，请分成短句。');
-          if(one(e,'grace')||one(e,'time-modification')||one(e,'tie')||one(one(e,'notations'),'tied'))
-            invalid('有倚音、连音组或延音线。请先导出简化谱，避免误判。');
+          if(one(e,'time-modification'))invalid('有暂不支持的连音组，请先导出简化谱。');
           const rest=one(e,'rest'),fullRest=rest?.getAttribute('measure')==='yes';
-          if(!Number.isFinite(d)||d<=0||d>64||(!fullRest && !durationValues.includes(d)))invalid('有不支持的音符时值。');
+          const grace=!!one(e,'grace');
+          if(grace && (rest||one(e,'duration')))invalid('的倚音格式不支持。');
+          if(!grace && (!Number.isFinite(d)||d<=0||d>64||(!fullRest && !durationValues.includes(d))))invalid('有不支持的音符时值。');
           let item;
           if(one(e,'chord')) {
             if(!prior || prior.staff!==staff || prior.d!==d || prior.rest || rest)invalid('和弦声部或时值过于复杂。');
             item=prior;
           } else {
-            item={at,d,staff,pitches:[],rest:!!rest,fullRest};groups[staff].push(item);
+            item={at,d,staff,pitches:[],rest:!!rest,fullRest,grace};groups[staff].push(item);
             at+=d;end=Math.max(end,at);prior=item;
           }
           if(!rest){
             const p=one(e,'pitch'), ix=chars.indexOf(val(p,'step','?')),oct=Number(val(p,'octave',NaN)),alt=Number(val(p,'alter',0));
             if(ix===-1 || !Number.isInteger(oct) || ![-1,0,1].includes(alt))invalid('有无法显示的音高。');
             const n=(oct+1)*12+offsets[ix]+alt,step=oct*7+ix;
-            if(n<21 || n>108 || Math.abs(step-(clefs[staff]==='G'?34:22))>11)invalid('有超出小屏加线范围的音符。');
-            item.pitches.push({n,step,alter:alt});
+            // Ledger lines affect drawing only. Retain the written note,
+            // original staff and absolute MIDI pitch for all 88 piano keys.
+            const label=chars[ix]+['♭','','♯'][alt+1]+oct;
+            if(n<21 || n>108)invalid('的 '+label+'（MIDI '+n+'）超出钢琴音域 A0–C8。');
+            const pch={n,step,alter:alt};
+            const types=new Set([...each(e,'tie'),...each(one(e,'notations'),'tied')].map(t=>t.getAttribute('type')));
+            if(types.size) {
+              const key=staff+'/'+val(e,'voice','1')+'/'+n;
+              if(grace)invalid('有带延音线的倚音，请先简化。');
+              if(types.has('stop')||types.has('continue')) {
+                if(!ties.has(key)||Math.abs(ties.get(key)-(clock+item.at))>1e-5)
+                  invalid('的 '+label+' 延音线缺少相邻的起音。');
+                ties.delete(key);
+                pch.held=true;
+              }
+              if(types.has('start')||types.has('continue')) {
+                ties.set(key,clock+item.at+d);
+                pch.tieStart=true;
+              }
+            }
+            item.pitches.push(pch);
           }
         }
       }
+      placeGraces(groups,lastPosition-clock,invalid);
       const parts=groups.slice(0,staves).map((items,h)=>{
         let last=0;const state=new Map();
         for(const g of items.sort((a,b)=>a.at-b.at)) {
-          if(g.at<last) invalid('同一谱表有独立复调声部。请先拆分左右手。');
-          if(g.pitches.length>5 || (g.pitches.length && Math.max(...g.pitches.map(p=>p.step))-Math.min(...g.pitches.map(p=>p.step))>13))invalid('和弦超过小屏显示范围。');
+          if(!g.grace && g.at<last) invalid('同一谱表有独立复调声部。请先拆分左右手。');
+          if(g.pitches.length>5)invalid('同一谱表的和弦超过 5 个音。');
           for(const p of g.pitches){
             p.natural=!!state.get(p.step)&&!p.alter;
             state.set(p.step,p.alter);
           }
-          last=g.at+g.d;
+          if(!g.grace)last=g.at+g.d;
+          lastPosition=Math.max(lastPosition,clock+g.at);
         }
         return {sign:clefs[h],items};
       });
@@ -216,9 +265,11 @@
       measures.push({number:id+1,time:[num,den],events:[]});
     }
     if(!score.events.length)throw Error('乐谱里没有可弹奏的音。');
-    for(const {bar,line,beat,pitches} of score.events){
+    for(const {bar,line,beat,pitches,grace} of score.events){
       const {events}=measures[bar],{parts}=score.lines[line];
-      if(events.length>=256||!Number.isFinite(beat)||beat<1||(events.length&&beat<=events.at(-1).beat))
+      const prior=events.at(-1);
+      if(events.length>=256||!Number.isFinite(beat)||beat<1||
+          (prior && (prior.grace ? beat!==prior.beat : beat<=prior.beat)))
         throw Error('第 '+(bar+1)+' 小节的音组过多或拍点无效。');
       const bassOnly=parts.length===1&&parts[0].sign==='F';
       const right=[],left=[];
@@ -227,8 +278,11 @@
         (bassOnly||staff===1?left:right).push(n);
       }
       if(!pitches.length||right.length>5||left.length>5)throw Error('第 '+(bar+1)+' 小节的和弦不支持导出。');
-      events.push({beat,right:sorted(right),left:sorted(left)});
+      const event={beat,right:sorted(right),left:sorted(left)};
+      if(grace)event.grace=true;
+      events.push(event);
     }
+    if(measures.some(m=>m.events.at(-1)?.grace))throw Error('倚音后缺少同一拍的主音。');
     const json=JSON.stringify({version:1,title:cardTitle(score),bpm,measures});
     if(utf8.encode(json).length>512*1024)throw Error('曲谱超过 512 KiB，请将原谱分段后再导出。');
     return json;
