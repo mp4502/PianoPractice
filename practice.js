@@ -2,6 +2,7 @@
 (function (root) {
   'use strict';
   const {groupPlayed}=root.InkCompare;
+  const chordWindowMs=68;
 
   // A bar can span several printed lines, and printed numbers can repeat.
   function forBars(score, ids) {
@@ -30,25 +31,38 @@
       this.events=events;
       this.index=0;
       this.matched=[];
-      this.wrong=null;
+      this.mistakes=[];
+      this.wrongMs=null;
       this.errors=0;
       this.history=[];
     }
     get current() { return this.events[this.index]; }
+    get wrong() { return this.mistakes.at(-1) ?? null; }
     get pending() {
       return this.current?.notes.filter(n=>!this.matched.includes(n)) || [];
     }
-    press(note) {
+    press(note,ms) {
       if (!this.current || this.matched.includes(note)) return;
-      this.history.push({index:this.index,matched:this.matched,wrong:this.wrong,errors:this.errors});
+      const {index,matched,mistakes,wrongMs,errors}=this;
+      this.history.push({index,matched,mistakes,wrongMs,errors});
+      // The first incorrect attack anchors the chord. Correct keys may be
+      // supplied much later, or immediately after a wrong key in either hand.
+      const together=mistakes.length && Number.isFinite(ms) && Number.isFinite(wrongMs)
+        && ms>=wrongMs && ms-wrongMs<=chordWindowMs;
       if (!this.current.notes.includes(note)) {
-        this.wrong=note;
+        if (together && !mistakes.includes(note)) {
+          this.mistakes=[...mistakes,note].slice(-10);
+        } else {
+          this.mistakes=[note];
+          this.wrongMs=ms;
+        }
         this.errors++;
         return;
       }
-      this.wrong=null;
-      this.matched=[...this.matched,note];
-      if (this.matched.length===this.current.notes.length) {
+      this.matched=[...matched,note];
+      const complete=this.matched.length===this.current.notes.length;
+      if (!together || complete) this.mistakes=[];
+      if (complete) {
         this.index++;
         this.matched=[];
       }

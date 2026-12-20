@@ -71,7 +71,7 @@ flow_status_t flow_press(flow_t *f, uint8_t pitch, uint32_t ms)
     if (n && (int32_t)(ms - f->last_ms) < 0) ms = f->last_ms;
     f->last_ms = ms;
     onset_t *last = n ? &f->played[n-1] : NULL;
-    if (!last || ms - last->ms > FLOW_WINDOW_MS || contains(last, pitch)) {
+    if (!last || ms - last->ms > CHORD_WINDOW_MS || contains(last, pitch)) {
         if (n >= f->maximum) return FLOW_TOO_LONG;
         if (n == f->capacity) {
             unsigned capacity = n ? n*2 : f->summary.expected + 16u;

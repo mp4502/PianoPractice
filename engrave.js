@@ -150,16 +150,85 @@
       if(score.grand && rows.length===2)g.fillRect(6,69,1,64);
       finish('原谱，第 '+p.lines.map(l=>l.label).join('、')+' 小节。'+p.events.map(e=>e.notes.map(root.InkCompare.name).join('+')).join(' '));
     }
-    // Reserve the right of each staff for a wrong note or a completion tick.
-    // The target stays in place while the player corrects the other hand.
+    // Compare on a shared pitch scale, including the ledger lines of distant
+    // mistakes. Only the current attack group is shown, so no duration is implied.
+    function guideComparison(parts,{current,matched,pending,mistakes}) {
+      const {written}=root.InkScore;
+      const target=current.pitches;
+      const waiting=target.filter(p=>pending.includes(p.n));
+      const played=target.filter(p=>matched.includes(p.n));
+      for(const n of mistakes) {
+        const near=waiting.reduce((a,b)=>Math.abs(a.n-n)<=Math.abs(b.n-n)?a:b);
+        const byPitch=parts.findIndex(p=>p.sign===(n>=60?'G':'F'));
+        const staff=Math.abs(near.n-n)<=12 || byPitch<0 ? near.staff : byPitch;
+        played.push({...pitchOf(n,near.alter<0),staff});
+      }
+      function column(pitches,sign) {
+        const notes=[];
+        for(const p of pitches.sort((a,b)=>a.step-b.step)){
+          const y=yFor(0,sign,p.step),acc=p.alter||p.natural;
+          let x=0;
+          for(const q of notes) {
+            const dy=Math.abs(y-q.y);
+            if(dy<8 || (acc && dy<14)) x=Math.max(x,q.x+(acc?23:12));
+          }
+          notes.push({p,x,y,acc});
+        }
+        const width=Math.max(0,...notes.map(n=>n.x));
+        return {notes,width};
+      }
+      const rows=parts.map(({sign},i)=>{
+        const cols=[target,played].map(list=>column(list.filter(p=>p.staff===i),sign));
+        const ys=cols.flatMap(c=>c.notes.map(p=>p.y));
+        const above=Math.max(28,...ys.map(y=>12-y)),below=Math.max(28,...ys.map(y=>12+y));
+        return {sign,cols,above,below};
+      });
+      const height=rows.reduce((h,r)=>h+r.above+r.below,0)+12*(rows.length-1);
+      const scale=Math.min(rows.length===1?1.75:1.33,162/height);
+      const divider=112;
+      for(let y=7;y<166;y+=7)g.fillRect(divider,y,1,4);
+      let top=(172-height*scale)/2;
+      for(const {sign,cols,above,below} of rows) {
+        const mid=Math.round(top+above*scale);
+        top+=(above+below+12)*scale;
+        for(let n=-2;n<=2;n++)g.fillRect(6,Math.round(mid+n*8*scale),188,1);
+        for(const x of [6,193])g.fillRect(x,Math.round(mid-16*scale),1,Math.round(32*scale)+1);
+        g.save();g.translate(7,mid);g.scale(scale,scale);
+        if(sign==='G')clef(14,8,1.07);else bass(13,0);
+        g.restore();
+        cols.forEach(({notes,width},side)=>{
+          const start=side?divider+2:9+26*scale,end=side?192:divider-2;
+          const size=Math.min(scale,(end-start)/(width+32));
+          const origin=(start+end-(width-8)*size)/2;
+          for(const {x,y} of notes){
+            for(let k=24;k<=Math.abs(y);k+=8) {
+              g.fillRect(Math.round(origin+(x-8)*size),Math.round(mid+Math.sign(y)*k*scale),Math.round(16*size)+1,1);
+            }
+          }
+          for(const {p,x,y,acc} of notes){
+            const hollow=matched.includes(p.n);
+            const ring=side && !hollow && !notes.some(q=>q.p!==p && Math.hypot(q.x-x,q.y-y)<20);
+            g.save();g.translate(origin+x*size,mid+y*scale);g.scale(size,size);
+            if(ring)mark(0,0);
+            head(0,0,hollow);
+            if(acc)accidental(ring?-15:-11,0,p.alter);
+            g.restore();
+          }
+        });
+      }
+      g.fillRect(6,173,188,1);g.fillRect(divider,173,82,27);
+      text('应弹',60,187,15,'sans-serif',700,'center');
+      g.fillStyle='white';text('实弹',153,187,15,'sans-serif',700,'center');
+      const names=notes=>[...new Set(notes.slice().sort((a,b)=>a.n-b.n).map(written))].join('、');
+      finish('第 '+current.label+' 小节，第 '+current.beat+' 拍。左边应弹 '+names(target)+
+        '，右边实弹 '+names(played)+'，错音 '+names(played.filter(p=>!matched.includes(p.n)))+
+        '，还差 '+names(waiting));
+    }
     function guide(score,session) {
-      const {current,matched,pending,wrong}=session;
+      const {current,matched,mistakes}=session;
       const {parts}=score.lines[current.line];
-      const name=root.InkCompare.name;
-      const nearest=wrong===null ? null : current.pitches
-        .filter(p=>pending.includes(p.n))
-        .sort((a,b)=>Math.abs(a.n-wrong)-Math.abs(b.n-wrong))[0];
       paintBase();
+      if(mistakes.length) return guideComparison(parts,session);
       parts.forEach((part,staffIndex)=>{
         const sign=part.sign, mid=parts.length===1 ? 100 : 50+100*staffIndex;
         const item=part.items.find(i=>i.at===current.at);
@@ -175,16 +244,7 @@
         if(sign==='G')clef(7/scale+14,8,1.07);
         else bass(7/scale+13,0);
         group(100/scale,0,sign,item);
-        if(nearest?.staff===staffIndex) {
-          const bad=pitchOf(wrong,nearest.alter<0);
-          if(Math.abs(bad.step-middle(sign))*4*scale+10*scale<(parts.length===1?97:48)) {
-            group(159/scale,0,sign,{pitches:[bad]},wrong,true);
-          } else {
-            // Never fold a remote pitch onto the target octave.
-            g.fillStyle='white';g.fillRect(135/scale,-9,50/scale,18);
-            g.fillStyle='black';text(name(wrong),160/scale,0,13/scale,'Arial',700,'center');
-          }
-        } else if(pitches.length && pitches.every(p=>matched.includes(p.n))) {
+        if(pitches.length && pitches.every(p=>matched.includes(p.n))) {
           const x=159/scale;
           line(x-6,0,x-2,4,2.4);line(x-2,4,x+6,-6,2.4);
         }
@@ -192,7 +252,7 @@
       });
       const notes=p=>current.pitches.filter(v=>p.includes(v.n)).map(root.InkScore.written).join('、');
       finish('第 '+current.label+' 小节，第 '+current.beat+' 拍。应弹 '+notes(current.notes)+
-        (matched.length?'，已弹对 '+notes(matched):'')+(wrong!==null?'，错音 '+name(wrong):''));
+        (matched.length?'，已弹对 '+notes(matched):''));
     }
     function partOf(row,change) {
       const notes=row.anchor.pitches;

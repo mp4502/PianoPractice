@@ -2,7 +2,7 @@
 #include "lesson.h"
 
 // Intentionally match the per-onset grading used by compare.js.
-enum { FLOW_WINDOW_MS = 68, FLOW_NO_NOTE = 255, FLOW_MAX_GROUPS = 5000,
+enum { FLOW_NO_NOTE = 255, FLOW_MAX_GROUPS = 5000,
        FLOW_MAX_CELLS = 5000000 };
 
 typedef struct flow flow_t;

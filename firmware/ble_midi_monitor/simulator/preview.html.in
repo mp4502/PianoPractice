@@ -61,8 +61,10 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--green)}
 #keys{position:relative;min-width:650px;height:135px;background:#283734;display:flex;padding:0;border:4px solid #263630;border-bottom:0;border-radius:9px;touch-action:pan-x pan-y;user-select:none}
 #keys button{touch-action:pan-x pan-y;border:0;min-height:0;position:relative;display:flex;flex-direction:column;align-items:center;justify-content:end;gap:4px;padding:0 0 13px;color:#4a605a;border-radius:2px 2px 6px 6px;font-size:12px;flex:1;background:linear-gradient(#e1e7e2 0%,#fff 40%);box-shadow:inset 0 -5px #c6cfca,inset -1px 0 #71817b}
 #keys .black{position:absolute;height:61%;border-radius:1px 1px 6px 6px;z-index:1;top:0;transform:translateX(-50%);background:linear-gradient(#17211e,#34413e);box-shadow:inset 0 -6px #101c19,inset 0 -7px #59615d,0 3px 3px #0004;color:#fff;font-size:10px}
-#keys button.target:before{content:"";width:7px;height:7px;background:#0e8469;border-radius:50%;margin-bottom:2px}
+#keys button.target:before,#keys button.mistake:before{content:"";width:7px;height:7px;background:#0e8469;border-radius:50%;margin-bottom:2px}
 #keys .black.target:before{background:#8eedca}
+#keys button.mistake:before{background:#c14f1f}
+#keys .black.mistake:before{background:#ffae70}
 #keys button.down,#keys button:active{background:#bde9d6;box-shadow:inset 0 -3px #5ca48b,inset -1px 0 #598976}
 #keys .black.down,#keys .black:active{background:#116650}
 footer{font-size:13px;color:var(--muted);text-align:center;margin-top:17px}
@@ -128,7 +130,7 @@ h1{font-size:22px;margin:7px 0 4px}
 </section>
 <section class="piano">
 <div class="phead">
-<div class="flex"><strong>模拟琴键</strong><span class="sub">绿点提示待弹音 · 电脑键盘 A 到 K 对应高音区</span></div>
+<div class="flex"><strong>模拟琴键</strong><span class="sub">绿点待弹 · 橙点错音 · A 到 K 对应高音区</span></div>
 <div class="tools">
 <label><input type="checkbox" id="sound">琴声</label>
 <button id="down" aria-label="降低一个八度">− 八度</button><button id="up" aria-label="升高一个八度">+ 八度</button>

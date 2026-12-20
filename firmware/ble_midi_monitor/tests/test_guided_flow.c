@@ -48,23 +48,37 @@ static void test_actual_keys(void)
     live_notes_t live = {0};
     attacks_t a;
     assert(keys_decode(&live,&a,partial,sizeof(partial),NULL,NULL));
-    for (unsigned i = 0; i < a.count; ++i) guide_press(&g,a.pitch[i]);
-    assert(g.view.matched == 1 && g.view.index == 0 && g.view.errors == 1 && g.view.wrong == 66);
+    for (unsigned i = 0; i < a.count; ++i) {
+        key_press_t key = keys_press(&a, i, 1, 100);
+        guide_press_at(&g, key.pitch, key.ms);
+    }
+    assert(g.view.matched == 1 && g.view.index == 0 && g.view.errors == 1 && guide_wrong(&g.view) == 66);
 
     uint8_t frame[PANEL_BYTES];
     panel_view_t view = {.kind = VIEW_GUIDE, .guide = g.view};
     panel_render(&view,frame);
-    staff_layout_t s = staff_target_layout(&view.guide.target,false);
+    staff_comparison_t pair = staff_compare_layout(&view.guide, false);
+    assert(pair.played.count == 2 && pair.matched == 1);
+    assert(pair.played.notes[0] == 48 && pair.played.notes[1] == 66);
+    assert(pair.expected.pitch[0].y == pair.actual.pitch[0].y);
+    assert(pair.actual.pitch[1].sharp && pair.actual.pitch[1].y < pair.expected.pitch[1].y);
     for (unsigned i = 0; i < 2; ++i) {
-        int offset = s.pitch[i].y * PANEL_WIDTH + s.pitch[i].x;
-        bool white = (frame[offset/8] & (0x80 >> (offset%8))) != 0;
-        assert(white == (i == 0)); // C3 is hollow. C4 still needs to be played.
+        for (unsigned side = 0; side < 2; ++side) {
+            staff_pitch_t p = (side ? pair.actual : pair.expected).pitch[i];
+            assert(side ? p.x > COMPARE_DIVIDER : p.x < COMPARE_DIVIDER);
+            int offset = p.y * PANEL_WIDTH + p.x;
+            bool white = (frame[offset/8] & (0x80 >> (offset%8))) != 0;
+            assert(white == (i == 0)); // C3 hollow on both sides, C4 and F#4 filled.
+        }
     }
     // The next two groups arrive before another display refresh.
     const uint8_t tail[] = {0x81,0x81,0x90,60,76, 0x84,62,81, 0x89,64,90, 43,50};
     assert(keys_decode(&live,&a,tail,sizeof(tail),NULL,NULL));
-    for (unsigned i = 0; i < a.count; ++i) guide_press(&g, a.pitch[i]);
-    assert(g.view.index == 3 && g.view.wrong == GUIDE_NO_ERROR);
+    for (unsigned i = 0; i < a.count; ++i) {
+        key_press_t key = keys_press(&a, i, 1, 500);
+        guide_press_at(&g, key.pitch, key.ms);
+    }
+    assert(g.view.index == 3 && guide_wrong(&g.view) == GUIDE_NO_ERROR);
     assert(!g.view.matched && g.view.errors == 1 && g.view.target.notes[0] == 67);
     free(lesson);
 }

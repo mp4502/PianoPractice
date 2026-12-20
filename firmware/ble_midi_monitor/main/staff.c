@@ -26,72 +26,162 @@ static int step_y(int steps, int gap)
     return (v + (v < 0 ? -1 : 1)) / 2;
 }
 
-staff_layout_t staff_target_layout(const score_step_t *group, bool plain)
+// Give both columns the same pitch scale, staff origins and ledger space.
+// A pitch appearing on both sides must have exactly the same vertical position.
+typedef struct {
+    int low, high, upper_bottom, lower_top;
+} bounds_t;
+
+static int layout_column(staff_layout_t *s, const score_step_t *group, int g,
+                         bounds_t *b, bool comparison, bool split)
 {
-    staff_layout_t s = {0};
+    int x_max = 0;
+    s->gap = g;
+    s->treble_y = step_y(-11, g);
+    s->bass_y = step_y(3, g);
+    for (unsigned i = 0; i < group->count; ++i) {
+        int m = group->notes[i];
+        staff_pitch_t *p = &s->pitch[i];
+        p->treble = split ? m >= 60 : (group->upper & (1u << i)) != 0;
+        p->sharp = names[m % 12][1] == '#';
+        int step = 7 * (m / 12) + degree[m % 12];
+        p->y = p->treble ? s->treble_y + step_y(45 - step, g)
+                         : s->bass_y + step_y(33 - step, g);
+        int margin = (comparison || p->sharp) ? g + 1 : g / 2 + 1;
+        if (p->treble) {
+            if (p->y - margin < b->low) b->low = p->y - margin;
+            if (p->y + margin > b->upper_bottom) b->upper_bottom = p->y + margin;
+        } else {
+            if (p->y - margin < b->lower_top) b->lower_top = p->y - margin;
+            if (p->y + margin > b->high) b->high = p->y + margin;
+        }
+        p->x = 0;
+        // Adjacent accidentals and e.g. C + C# need their own space.
+        for (unsigned j = 0; j < i; ++j) {
+            const staff_pitch_t *q = &s->pitch[j];
+            if (q->treble != p->treble) continue;
+            int dy = abs(q->y - p->y);
+            if (dy < g || (p->sharp && q->sharp && dy < 2*g)) {
+                int x = q->x + (p->sharp ? 5*g/2 + 2 : 3*g/2 + 1);
+                if (p->x < x) p->x = x;
+            }
+        }
+        if (p->x > x_max) x_max = p->x;
+    }
+    return x_max;
+}
+
+static void position(staff_layout_t *s, unsigned count, int cy, int extra, int cx,
+                     int width, int available)
+{
+    s->treble_y += cy;
+    s->bass_y += cy + extra;
+    for (unsigned i = 0; i < count; ++i) {
+        staff_pitch_t *p = &s->pitch[i];
+        p->y += cy + (p->treble ? 0 : extra);
+        if (width > available) p->x = p->x * available / width;
+        p->x += cx - (width < available ? width : available)/2;
+    }
+}
+
+static void arrange(const score_step_t *target, const score_step_t *played, bool plain,
+                    staff_layout_t *left, staff_layout_t *right)
+{
     const int top = plain ? 2 : 31, bottom = plain ? 197 : 162;
-    // Use the extra space in notation-only mode. Translate, then tighten if
-    // ledger lines would otherwise run into the controls or pitch labels.
-    for (int g = plain ? 15 : 10; g >= 3; --g) {
-        s.gap = g;
-        s.treble_y = step_y(-11, g);
-        s.bass_y = step_y(3, g);
-        int low = s.treble_y - (g * 3 + 1) / 2, high = s.bass_y + 4 * g + 1;
-        int upper_bottom = s.treble_y + 4*g, lower_top = s.bass_y;
-        int x_max = 0;
-        for (unsigned i = 0; i < group->count; ++i) {
-            int m = group->notes[i];
-            staff_pitch_t *p = &s.pitch[i];
-            p->treble = (group->upper & (1u << i)) != 0;
-            p->sharp = names[m % 12][1] == '#';
-            int step = 7 * (m / 12) + degree[m % 12];
-            p->y = p->treble ? s.treble_y + step_y(45 - step, g)
-                             : s.bass_y + step_y(33 - step, g);
-            int margin = p->sharp ? g + 1 : g / 2 + 1;
-            if (p->treble) {
-                if (p->y - margin < low) low = p->y - margin;
-                if (p->y + margin > upper_bottom) upper_bottom = p->y + margin;
-            } else {
-                if (p->y - margin < lower_top) lower_top = p->y - margin;
-                if (p->y + margin > high) high = p->y + margin;
-            }
-            p->x = 0;
-            // Seconds, adjacent accidentals and e.g. C + C# need their
-            // own space. Thirds and wider intervals normally stack.
-            for (unsigned j = 0; j < i; ++j) {
-                const staff_pitch_t *q = &s.pitch[j];
-                if (q->treble != p->treble) continue;
-                int dy = abs(q->y - p->y);
-                if (dy < g || (p->sharp && q->sharp && dy < 2*g)) {
-                    int x = q->x + (p->sharp ? 5*g/2 + 2 : 3*g/2 + 1);
-                    if (p->x < x) p->x = x;
-                }
-            }
-            if (p->x > x_max) x_max = p->x;
+    // A score can put even the lowest and highest keys on opposite staves.
+    // Only if that cannot fit at minimum size, retry both sides split at C4.
+    const int max_gap = plain ? 15 : 10;
+    bool split = false;
+    for (int g = max_gap; ; --g) {
+        int upper = step_y(-11, g), lower = step_y(3, g);
+        bounds_t b = {upper - (g*3 + 1)/2, lower + 4*g + 1, upper + 4*g, lower};
+        int a = layout_column(left, target, g, &b, played != NULL, split);
+        int d = played ? layout_column(right, played, g, &b, true, split) : 0;
+        // Keep the two staves apart for crossing hands.
+        int extra = b.upper_bottom + g/2 - b.lower_top;
+        if (extra < 0) extra = 0;
+        b.high += extra;
+        int xmin = 15 + 3*g; // leave space for the larger of the two clefs
+        int limit_a = played ? COMPARE_DIVIDER - xmin - 3*g - 8 : 144 - 3*g;
+        int limit_d = 193 - COMPARE_DIVIDER - 3*g - 9;
+        bool too_tall = b.high - b.low > bottom - top;
+        if (g > 3 && (too_tall || a > limit_a || (played && d > limit_d))) continue;
+        if (too_tall && !split) {
+            split = true;
+            g = max_gap + 1;
+            continue;
         }
-        // With crossing hands the bass may be above C4 and the treble below.
-        // Separate their ledger lines instead of swapping the written staves.
-        int extra = upper_bottom + g/2 - lower_top;
-        if (extra > 0) {
-            s.bass_y += extra;
-            high += extra;
-            for (unsigned i = 0; i < group->count; ++i) {
-                if (!s.pitch[i].treble) s.pitch[i].y += extra;
-            }
-        }
-        if ((high - low > bottom - top || x_max + 3*g > 144) && g > 3) continue;
         int cy = 100;
-        if (cy + high > bottom) cy = bottom - high;
-        if (cy + low < top) cy = top - low;
-        s.treble_y += cy;
-        s.bass_y += cy;
-        for (unsigned i = 0; i < group->count; ++i) {
-            s.pitch[i].y += cy;
-            s.pitch[i].x += 118 - x_max / 2;
+        if (cy + b.high > bottom) cy = bottom - b.high;
+        if (cy + b.low < top) cy = top - b.low;
+        if (played) {
+            int cx = (xmin + COMPARE_DIVIDER + g)/2;
+            position(left, target->count, cy, extra, cx, a, limit_a);
+            position(right, played->count, cy, extra, (COMPARE_DIVIDER + 193 + g)/2, d, limit_d);
+        } else {
+            position(left, target->count, cy, extra, 118, a, 144);
         }
         break;
     }
-    return s;
+}
+
+staff_layout_t staff_target_layout(const score_step_t *group, bool plain)
+{
+    staff_layout_t layout = {0};
+    arrange(group, NULL, plain, &layout, NULL);
+    return layout;
+}
+
+// Use the nearest outstanding written part for local mistakes, so B3 next to
+// an expected C4 stays on the same staff. Do not infer which hand was used.
+static bool wrong_treble(const guide_view_t *v, uint8_t note)
+{
+    int distance = 13;
+    bool treble = note >= 60;
+    for (unsigned i = 0; i < v->target.count; ++i) {
+        if (v->matched & (1u << i)) continue;
+        int d = abs(note - v->target.notes[i]);
+        if (d < distance) {
+            treble = (v->target.upper & (1u << i)) != 0;
+            distance = d;
+        }
+    }
+    return treble;
+}
+
+staff_comparison_t staff_compare_layout(const guide_view_t *v, bool plain)
+{
+    staff_comparison_t pair = {0};
+    score_step_t actual = {0};
+    // Keep all the wrong keys, then include as many already accepted keys as
+    // fit in the ten-note column. Sort both together for accidental placement.
+    for (unsigned i = 0; i < v->wrong_count; ++i) actual.notes[actual.count++] = v->wrong[i];
+    for (unsigned i = 0; i < v->target.count && actual.count < STEP_NOTES; ++i) {
+        if (v->matched & (1u << i)) actual.notes[actual.count++] = v->target.notes[i];
+    }
+    for (unsigned i = 1; i < actual.count; ++i) {
+        unsigned j = i;
+        uint8_t note = actual.notes[i];
+        while (j && actual.notes[j-1] > note) {
+            actual.notes[j] = actual.notes[j-1];
+            --j;
+        }
+        actual.notes[j] = note;
+    }
+    for (unsigned i = 0; i < actual.count; ++i) {
+        uint8_t note = actual.notes[i];
+        bool treble = wrong_treble(v, note);
+        for (unsigned j = 0; j < v->target.count; ++j) {
+            if (v->target.notes[j] != note) continue;
+            pair.matched |= 1u << i;
+            treble = (v->target.upper & (1u << j)) != 0;
+            break;
+        }
+        if (treble) actual.upper |= 1u << i;
+    }
+    pair.played = actual;
+    arrange(&v->target, &actual, plain, &pair.expected, &pair.actual);
+    return pair;
 }
 
 static void pixel(uint8_t *buf, int x, int y, bool black)
@@ -148,32 +238,75 @@ static void sharp(uint8_t *buf, int x, int y, int gap)
     }
 }
 
-void staff_target(uint8_t *pixels, const score_step_t *group, uint16_t matched, bool plain)
+static void staves(uint8_t *pixels, const staff_layout_t *s)
 {
-    staff_layout_t s = staff_target_layout(group, plain);
-    int g = s.gap;
+    int g = s->gap;
     for (int row = 0; row < 5; ++row) {
-        rule(pixels, 6, 193, s.treble_y + row*g);
-        rule(pixels, 6, 193, s.bass_y + row*g);
+        rule(pixels, 6, 193, s->treble_y + row*g);
+        rule(pixels, 6, 193, s->bass_y + row*g);
     }
-    for (int y = s.treble_y; y <= s.bass_y + 4*g; ++y) {
+    for (int y = s->treble_y; y <= s->bass_y + 4*g; ++y) {
         pixel(pixels, 6, y, true);
         pixel(pixels, 193, y, true);
     }
-    draw_clef(pixels, &symbols[g-3][0], s.treble_y + 3*g - (35*g+4)/8);
-    draw_clef(pixels, &symbols[g-3][1], s.bass_y);
-    for (unsigned i = 0; i < group->count; ++i) {
-        const staff_pitch_t *p = &s.pitch[i];
-        int top = p->treble ? s.treble_y : s.bass_y;
-        for (int y = top - g; y >= p->y; y -= g) {
-            rule(pixels, p->x-g, p->x+g, y);
+    draw_clef(pixels, &symbols[g-3][0], s->treble_y + 3*g - (35*g+4)/8);
+    draw_clef(pixels, &symbols[g-3][1], s->bass_y);
+}
+
+static void ring(uint8_t *pixels, int x, int y, int gap)
+{
+    int radius = gap + 1, inner = radius - (gap >= 6 ? 2 : 1);
+    for (int v = -radius; v <= radius; ++v) {
+        for (int u = -radius; u <= radius; ++u) {
+            int d = u*u + v*v;
+            if (d <= radius*radius && d > inner*inner) pixel(pixels, x+u, y+v, true);
         }
-        for (int y = top + 5*g; y <= p->y; y += g) {
-            rule(pixels, p->x-g, p->x+g, y);
-        }
-        head(pixels, p->x, p->y, g, (matched & (1u << i)) != 0);
-        if (p->sharp) sharp(pixels, p->x - (3*g/2 + 1), p->y, g);
     }
+}
+
+static void column(uint8_t *pixels, const staff_layout_t *s, unsigned count,
+                   uint16_t matched, bool mark_errors)
+{
+    int g = s->gap;
+    for (unsigned i = 0; i < count; ++i) {
+        const staff_pitch_t *p = &s->pitch[i];
+        int top = p->treble ? s->treble_y : s->bass_y;
+        for (int y = top - g; y >= p->y; y -= g) rule(pixels, p->x-g, p->x+g, y);
+        for (int y = top + 5*g; y <= p->y; y += g) rule(pixels, p->x-g, p->x+g, y);
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        const staff_pitch_t *p = &s->pitch[i];
+        bool hollow = (matched & (1u << i)) != 0;
+        bool isolated = mark_errors && !hollow;
+        // A ring must not run through a neighbouring head in a dense chord.
+        for (unsigned j = 0; isolated && j < count; ++j) {
+            int dx = s->pitch[j].x - p->x, dy = s->pitch[j].y - p->y;
+            if (i != j && dx*dx + dy*dy < 4*(g+1)*(g+1)) isolated = false;
+        }
+        if (isolated) ring(pixels, p->x, p->y, g);
+        head(pixels, p->x, p->y, g, hollow);
+        if (p->sharp) sharp(pixels, p->x - (3*g/2 + (isolated ? 4 : 1)), p->y, g);
+    }
+}
+
+void staff_target(uint8_t *pixels, const score_step_t *group, uint16_t matched, bool plain)
+{
+    staff_layout_t s = staff_target_layout(group, plain);
+    staves(pixels, &s);
+    column(pixels, &s, group->count, matched, false);
+}
+
+score_step_t staff_compare(uint8_t *pixels, const guide_view_t *v, bool plain)
+{
+    staff_comparison_t pair = staff_compare_layout(v, plain);
+    const staff_layout_t *s = &pair.expected;
+    staves(pixels, s);
+    for (int y = s->treble_y; y <= s->bass_y + 4*s->gap; ++y) {
+        if ((y-s->treble_y) % 7 < 4) pixel(pixels, COMPARE_DIVIDER, y, true);
+    }
+    column(pixels, s, v->target.count, v->matched, false);
+    column(pixels, &pair.actual, pair.played.count, pair.matched, true);
+    return pair.played;
 }
 
 // Live MIDI carries pitch but no staff assignment. Infer a split at C4 only here.

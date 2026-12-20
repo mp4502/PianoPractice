@@ -2,6 +2,9 @@
 
 #include "catalog.h"
 
+// Maximum spread from the first attack of a chord.
+enum { CHORD_WINDOW_MS = 68 };
+
 typedef struct {
     card_score_t score;
     score_step_t steps[];

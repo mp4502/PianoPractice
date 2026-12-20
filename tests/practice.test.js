@@ -48,6 +48,39 @@ test('either hand can start a chord, wrong and duplicate notes do not lose accep
   }
 });
 
+test('guided comparisons preserve both hands, timing and undo history',()=>{
+  for(const [first,second] of [[66,48],[48,66]]) {
+    const step=new Guide(grand.events);
+    step.press(first,0);
+    step.press(second,68);
+    assert.deepEqual(step.matched,[48]);
+    assert.deepEqual(step.mistakes,[66]);
+    assert.deepEqual(step.pending,[60]);
+    step.press(60,40000);
+    assert.equal(step.index,1);
+    assert.deepEqual(step.mistakes,[]);
+    step.undo();
+    assert.deepEqual(step.mistakes,[66]);
+    assert.deepEqual(step.matched,[48]);
+  }
+  const step=new Guide(grand.events);
+  step.press(66,100);
+  step.press(50,160);
+  assert.deepEqual(step.mistakes,[66,50]);
+  step.press(62,169);
+  assert.deepEqual(step.mistakes,[62]);
+  step.undo();
+  step.press(66,165);
+  assert.deepEqual(step.mistakes,[66]);
+  step.press(48,301);
+  assert.deepEqual(step.mistakes,[]);
+  step.undo();
+  assert.equal(step.errors,3);
+  assert.equal(step.wrong,66);
+  for(let i=0;i<11;i++) step.press(70+i,500);
+  assert.deepEqual(step.mistakes,[71,72,73,74,75,76,77,78,79,80]);
+});
+
 test('a three-note chord needs all three notes, in any order',()=>{
   const step=new Guide([{notes:[48,60,64]}]);
   [60,58,64].forEach(n=>step.press(n));

@@ -74,7 +74,7 @@ EXPORT("press") void press(unsigned note, uint32_t ms)
         flow_status_t rc = flow_press(recording, note, ms);
         if (rc != FLOW_OK) failed(rc);
     } else if (view.kind == VIEW_GUIDE || view.kind == VIEW_GUIDE_PLAIN) {
-        guide_press(&guide, note);
+        guide_press_at(&guide, note, ms);
         if (guide.view.index == guide.view.total) view.kind = VIEW_FINISHED;
     }
 }
@@ -161,12 +161,17 @@ EXPORT("state") const char *state(void)
     if (view.kind == VIEW_ISSUE) mode = "issue";
     flow_view_t info = recording ? flow_view(recording, cursor) : (flow_view_t){0};
     const guide_view_t *g = &guide.view;
+    char mistakes[STEP_NOTES * 4 + 1] = {0};
+    for (unsigned i = 0; i < g->wrong_count; ++i) {
+        size_t used = strlen(mistakes);
+        snprintf(mistakes + used, sizeof(mistakes) - used, "%s%u", i ? "," : "", (unsigned)g->wrong[i]);
+    }
     snprintf(json, sizeof(json),
              "{\"mode\":\"%s\",\"song\":%u,\"plain\":%d,\"drill\":%d,\"index\":%u,\"total\":%u,"
-             "\"at\":%u,\"matched\":%u,\"wrong\":%d,\"errors\":%u,\"cursor\":%u,\"group\":%u,"
+             "\"at\":%u,\"matched\":%u,\"wrong\":%d,\"mistakes\":[%s],\"errors\":%u,\"cursor\":%u,\"group\":%u,"
              "\"want\":%u,\"got\":%u,\"position\":%d,\"changes\":%u,\"played\":%u,\"error\":\"%s\"}",
              mode, selected, view.kind==VIEW_GUIDE_PLAIN, view.drill, (unsigned)g->index,
-             (unsigned)g->total, (unsigned)(guide.first+g->index), g->matched, g->wrong,
+             (unsigned)g->total, (unsigned)(guide.first+g->index), g->matched, guide_wrong(g), mistakes,
              (unsigned)g->errors, cursor, info.issue.group, info.issue.want, info.issue.got,
              info.issue.position, (unsigned)(info.summary.wrong+info.summary.missing+info.summary.extra),
              info.summary.played, view.reason ? view.reason : "");

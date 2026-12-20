@@ -1,6 +1,6 @@
 #pragma once
 #include "live_notes.h"
-#include "card_score.h"
+#include "guide.h"
 
 typedef struct {
     int x, y;
@@ -19,3 +19,13 @@ void staff_draw(uint8_t *pixels, const live_snapshot_t *group, bool plain);
 void pitch_name(char out[6], uint8_t midi);
 staff_layout_t staff_target_layout(const score_step_t *step, bool plain);
 void staff_target(uint8_t *pixels, const score_step_t *step, uint16_t matched, bool plain);
+
+// One shared grand staff. Accepted notes are hollow on each side.
+enum { COMPARE_DIVIDER = 113 };
+typedef struct {
+    staff_layout_t expected, actual;
+    uint16_t matched; // bits in the sorted actual column
+    score_step_t played;
+} staff_comparison_t;
+staff_comparison_t staff_compare_layout(const guide_view_t *v, bool plain);
+score_step_t staff_compare(uint8_t *pixels, const guide_view_t *v, bool plain);

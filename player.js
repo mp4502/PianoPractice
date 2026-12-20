@@ -121,7 +121,7 @@
     for (const key of el.keys.children) {
       const n=Number(key.dataset.n);
       key.classList.toggle('wanted',pending.includes(n));
-      key.classList.toggle('missed',hints && n===state.guide.wrong);
+      key.classList.toggle('missed',hints && state.guide.mistakes.includes(n));
     }
     el.hints.hidden=!stepping();
     el.chord.hidden=stepping();
@@ -142,8 +142,10 @@
     el.hint.classList.toggle('bad',g.wrong!==null);
     if (g.wrong!==null) {
       const delta=g.wrong-pending[0];
-      const how=pending.length===1?'，'+(delta>0?'高':'低')+'了 '+Math.abs(delta)+' 个半音':'';
-      el.hint.textContent='刚才弹了 '+name(g.wrong)+how+'。请弹 '+noteList(e,pending)+'。';
+      const how=g.mistakes.length===1 && pending.length===1?
+        '，'+(delta>0?'高':'低')+'了 '+Math.abs(delta)+' 个半音':'';
+      el.hint.textContent='右边的 '+g.mistakes.map(name).join('、')+' 弹错了'+how+'。'+
+        (g.matched.length?'空心音已弹对，只需补弹 ':'请弹 ')+noteList(e,pending)+'。';
     } else if (g.matched.length) {
       el.hint.textContent='已弹对 '+noteList(e,g.matched)+'，不用重复按。';
     } else if (state.drill) {
@@ -298,7 +300,7 @@
     if (simulated) audio.play([[[n],0]]);
     else audio.stop();
     if (stepping()) {
-      state.guide.press(n);
+      state.guide.press(n,ms);
       ensureVisible();
       render();
     } else {

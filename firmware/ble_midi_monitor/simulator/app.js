@@ -160,6 +160,7 @@
     el('mode').textContent = tag;
     el('heading').textContent = heading;
     el('lead').textContent = text;
+    canvas.setAttribute('aria-label', tag+'，'+heading);
   }
 
   function reference(song) {
@@ -186,7 +187,7 @@
     ref.hidden = false;
   }
 
-  function revealPitches(notes) {
+  function revealPitches(notes, comparison = []) {
     if (!notes.length) return;
     if (!notes.every(n => keys.has(n))) {
       const octaves = [21,24,36,48,60,72];
@@ -200,7 +201,16 @@
     if (scroller.scrollWidth <= scroller.clientWidth) return;
     const visible = notes.filter(n => keys.has(n)).map(n => keys.get(n).getBoundingClientRect());
     if (!visible.length) return;
-    const left = visible[0].left, right = visible.at(-1).right;
+    let left = visible[0].left, right = visible.at(-1).right;
+    // Keep the target in reach on narrow phones. If both fit, show the
+    // mistaken key beside it without changing the selected octave.
+    for (const n of comparison) {
+      const key = keys.get(n);
+      if (!key) continue;
+      const rect = key.getBoundingClientRect();
+      const l = Math.min(left, rect.left), r = Math.max(right, rect.right);
+      if (r - l + 6 <= box.width) { left = l; right = r; }
+    }
     if (left < box.left || right > box.right) {
       scroller.scrollLeft += (left+right-box.left-box.right)/2;
     }
@@ -221,27 +231,40 @@
         ['guide','flow','paused','issue','report','finished'].includes(s.mode));
     const remaining = s.mode==='guide' ? g.notes.filter((_,i) => !(s.matched & (1<<i))) : [];
     if (focus && (s.mode==='lesson' || s.mode==='guide')) {
-      revealPitches(s.mode==='guide' ? remaining : song.steps[0].notes);
+      if (s.mode==='guide') revealPitches(remaining, s.mistakes);
+      else revealPitches(song.steps[0].notes);
     }
     for (const [n, b] of keys) {
       b.classList.toggle('target', remaining.includes(n));
+      b.classList.toggle('mistake', s.mode === 'guide' && s.mistakes.includes(n));
       b.disabled = !['guide','flow','lesson'].includes(s.mode);
     }
     if (s.mode === 'lesson') {
       describe('练习方式', '今天怎么练？', s.error ||
-        '逐音时弹错会停下来，等你补齐。连弹时按自己的速度弹，结束后再查错。');
+        '逐音时弹错，屏幕会并排显示应弹和实弹的音。连弹时按自己的速度弹，结束后再查错。');
       action('逐音练习', () => tap(96), 'main');
       action('连弹复盘', () => tap(163));
-      if (s.song === 1) action('演示三处差异 →', () => demo(true), 'link');
+      if (s.song === 1) {
+        action('演示错音对照 →', () => { tap(96); play([48,66]); }, 'link');
+        action('演示三处差异 →', () => demo(true), 'link');
+      }
     } else if (s.mode === 'catalog') {
       describe('本地曲库', '轻点曲名选曲', '墨水屏每页显示两首。点「传谱」从本机导入曲谱，导入内容仅在本页有效。');
       action('下一页', () => tap(170), 'main');
       action('返回', () => tap(33));
     } else if (s.mode === 'guide') {
       const label = (s.drill ? '小节重练' : '逐音练习') + '　' + (s.index+1) + ' / ' + s.total;
-      const hint = s.wrong >= 0 ? '刚才弹了 '+name(s.wrong)+'，请补弹剩下的音。' :
+      const accepted = g.notes.filter((_,i) => s.matched & (1<<i));
+      const played = InkCompare.sorted([...accepted, ...s.mistakes]);
+      const hint = s.mistakes.length ?
+        '左边是原谱，右边是实弹。'+(accepted.length ? '空心的 '+accepted.map(name).join('、')+' 已弹对，' : '')+
+          '错音是 '+s.mistakes.map(name).join('、')+'。' :
         '第 '+g.bar+' 小节，第 '+g.beat+' 拍。'+(s.matched ? '空心符头表示已经弹对。' : '点下方琴键试弹，和弦可以分开按。');
       describe(label, (s.matched ? '还差 ' : '应弹 ') + remaining.map(name).join('  '), hint);
+      if (s.mistakes.length) {
+        canvas.setAttribute('aria-label', '左边应弹 '+g.notes.map(name).join('、')+'，右边实弹 '+played.map(name).join('、')+
+          '，还差 '+remaining.map(name).join('、'));
+      }
       action('弹齐本组', () => play(remaining), 'main');
       action('试一个错音', () => {
         let wrong = 66;

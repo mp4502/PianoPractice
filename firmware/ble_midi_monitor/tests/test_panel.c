@@ -214,7 +214,7 @@ static void test_lesson(void)
 {
     panel_view_t v = {.kind = VIEW_LESSON};
     v.scores[0] = (card_score_t){"晨光练习曲 双手版", 80, 4, 16};
-    v.guide = (guide_view_t){.total = 16, .wrong = GUIDE_NO_ERROR,
+    v.guide = (guide_view_t){.total = 16,
         .target = {.measure = 1, .beat = 1, .notes = {48,60}, .upper = 2, .count = 2}};
     assert(panel_tap(&v, 120, 176) == ACT_CHOOSE_DEVICE);
     check_frame(&v);
@@ -225,12 +225,14 @@ static void test_lesson(void)
     assert(panel_tap(&v, 90, 120) == ACT_NONE);
     assert(panel_tap(&v, 19, 15) == ACT_BACK && panel_tap(&v, 155, 20) == ACT_PLAIN);
     check_frame(&v);
-    v.guide.wrong = 62;
+    v.guide.wrong_count = 1;
+    v.guide.wrong[0] = 62;
     check_frame(&v);
     v.guide.matched = 1;
-    v.guide.wrong = GUIDE_NO_ERROR;
+    v.guide.wrong_count = 0;
     check_frame(&v);
-    v.guide.wrong = 66;
+    v.guide.wrong_count = 1;
+    v.guide.wrong[0] = 66;
     check_frame(&v);
     v.kind = VIEW_GUIDE_PLAIN;
     assert(panel_tap(&v, 6, 4) == ACT_PLAIN);
@@ -254,7 +256,7 @@ static void test_lesson(void)
 
     v.kind = VIEW_GUIDE;
     v.guide.index = 8;
-    v.guide.wrong = GUIDE_NO_ERROR;
+    v.guide.wrong_count = 0;
     v.guide.target = (score_step_t){.measure = 3, .count = 2, .notes = {57,64}, .upper = 1};
     staff_layout_t s = staff_target_layout(&v.guide.target, false);
     assert(s.pitch[0].treble && !s.pitch[1].treble && s.pitch[0].y < s.pitch[1].y);
@@ -337,8 +339,89 @@ static void test_flow(void)
     check_frame(&v);
     v.kind = VIEW_FINISHED;
     v.drill = true;
-    v.guide = (guide_view_t){.total=4, .index=4, .wrong=GUIDE_NO_ERROR};
+    v.guide = (guide_view_t){.total=4, .index=4};
     assert(panel_tap(&v, 40, 170) == ACT_BACK);
+    check_frame(&v);
+}
+
+static void check_comparison(const guide_view_t *v, bool plain)
+{
+    staff_comparison_t pair = staff_compare_layout(v, plain);
+    int gap = pair.actual.gap;
+    assert(pair.expected.gap == gap && gap >= 3);
+    assert(pair.expected.treble_y == pair.actual.treble_y);
+    assert(pair.expected.bass_y == pair.actual.bass_y);
+    for (int right = 0; right < 2; ++right) {
+        unsigned count = right ? pair.played.count : v->target.count;
+        const staff_layout_t *s = right ? &pair.actual : &pair.expected;
+        for (unsigned i = 0; i < count; ++i) {
+            staff_pitch_t p = s->pitch[i];
+            assert(p.y - gap - 1 >= (plain ? 2 : 31));
+            assert(p.y + gap + 1 <= (plain ? 197 : 162));
+            assert(p.x + gap + 1 < (right ? 194 : COMPARE_DIVIDER));
+            assert(p.x - gap - 1 > (right ? COMPARE_DIVIDER : 10));
+        }
+    }
+}
+
+static void test_comparison(void)
+{
+    panel_view_t v = {.kind=VIEW_GUIDE, .connected=true};
+    guide_view_t *g = &v.guide;
+    *g = (guide_view_t){.index=1, .total=16,
+        .target={.measure=1, .beat=2, .notes={62}, .count=1, .upper=1}};
+    check_frame(&v);
+    g->index = 0;
+    g->target = (score_step_t){.measure=1, .beat=1, .notes={60}, .count=1, .upper=1};
+    g->wrong_count = 1;
+    for (unsigned i = 0; i < 128; ++i) {
+        if (i == 60) continue;
+        g->wrong[0] = i;
+        check_comparison(g, false);
+        check_comparison(g, true);
+    }
+    g->wrong[0] = 59;
+    staff_comparison_t p = staff_compare_layout(g, false);
+    assert(p.actual.pitch[0].treble && p.actual.pitch[0].y > p.expected.pitch[0].y);
+    g->wrong[0] = 61;
+    p = staff_compare_layout(g, false);
+    assert(p.expected.pitch[0].y == p.actual.pitch[0].y);
+    assert(!p.expected.pitch[0].sharp && p.actual.pitch[0].sharp);
+    check_frame(&v);
+    g->wrong[0] = 72;
+    p = staff_compare_layout(g, false);
+    assert(p.expected.pitch[0].y - p.actual.pitch[0].y == 7*p.actual.gap/2);
+    check_frame(&v);
+    g->target = (score_step_t){.measure=1, .beat=1, .notes={48,60}, .count=2, .upper=2};
+    g->wrong_count = 2;
+    g->wrong[0] = 66;
+    g->wrong[1] = 50;
+    p = staff_compare_layout(g, false);
+    assert(!p.matched && p.played.count == 2 && p.played.upper == 2);
+    assert(p.played.notes[0] == 50 && p.played.notes[1] == 66);
+    check_frame(&v);
+    g->matched = 2;
+    g->wrong_count = 1;
+    g->wrong[0] = 47;
+    p = staff_compare_layout(g, false);
+    assert(p.matched == 2 && p.played.notes[0] == 47 && !p.actual.pitch[0].treble);
+    assert(p.expected.pitch[1].y == p.actual.pitch[1].y);
+    check_frame(&v);
+    g->target = (score_step_t){.measure=4, .count=10, .upper=0x3e0,
+        .notes={39,42,44,46,49,63,66,68,70,73}};
+    g->matched = 0x1ef;
+    g->wrong_count = 2;
+    g->wrong[0] = 47;
+    g->wrong[1] = 71;
+    check_comparison(g, false);
+    check_comparison(g, true);
+    check_frame(&v);
+    // A deliberately impossible hand crossing plus the MIDI range limits.
+    *g = (guide_view_t){.total=1,
+        .target={.measure=1, .count=4, .notes={21,22,107,108}, .upper=5},
+        .wrong_count=6, .wrong={0,9,59,60,120,127}};
+    check_comparison(g, false);
+    check_comparison(g, true);
     check_frame(&v);
 }
 
@@ -353,6 +436,7 @@ int main(int argc, char **argv)
     test_lesson();
     test_transfer();
     test_flow();
+    test_comparison();
     if (!preview) {
         puts("Panel tests passed");
     }

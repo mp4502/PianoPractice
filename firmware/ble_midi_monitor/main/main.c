@@ -704,7 +704,7 @@ static void poll_keys(void)
             continue;
         }
         if (!take || key.take != take || !guiding()) continue;
-        if (guide_press(&guide, key.pitch)) needs_refresh = true;
+        if (guide_press_at(&guide, key.pitch, key.ms)) needs_refresh = true;
         if (guide.view.index == guide.view.total) {
             take = 0;
             needs_refresh = false;

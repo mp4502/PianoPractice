@@ -26,11 +26,11 @@ static void test_loaded_song(void)
             assert(g.view.target.count == 2 && g.view.target.upper == 2);
             assert(guide_press(&g, 60) && g.view.matched == 2);
             assert(!guide_press(&g, 60));
-            assert(guide_press(&g, 72) && !g.view.index && g.view.wrong == 72);
+            assert(guide_press(&g, 72) && !g.view.index && guide_wrong(&g.view) == 72);
             assert(!guide_press(&g, 72) && g.view.errors == 2 && g.view.error_groups == 1);
             assert(g.view.first_error_measure == 1 && g.view.matched == 2);
             assert(guide_press(&g, 48) && g.view.index == 1);
-            assert(!g.view.matched && g.view.wrong == GUIDE_NO_ERROR && g.view.target.notes[0] == 62);
+            assert(!g.view.matched && guide_wrong(&g.view) == GUIDE_NO_ERROR && g.view.target.notes[0] == 62);
             assert(guide_press(&g, 62) && g.view.index == 2);
             assert(guide_press(&g, 43) && g.view.matched == 1);
             guide_interrupt(&g);
@@ -85,9 +85,48 @@ static void test_crossing_and_unison(void)
     free(song);
 }
 
+static void test_chord_feedback(void)
+{
+    lesson_t *song = calloc(1, sizeof(*song) + sizeof(score_step_t));
+    assert(song);
+    song->score.groups = 1;
+    song->steps[0] = (score_step_t){.measure=3, .notes={48,60}, .count=2, .upper=2};
+    guide_t g;
+    // Same two hands, in either order, including a wrapping arrival clock.
+    for (int first = 0; first < 2; ++first) {
+        guide_begin(&g, song);
+        uint32_t t = UINT32_MAX - 31;
+        assert(guide_press_at(&g, first ? 66 : 48, t));
+        assert(guide_press_at(&g, first ? 48 : 66, t + CHORD_WINDOW_MS));
+        assert(g.view.matched == 1 && g.view.wrong_count == 1 && guide_wrong(&g.view) == 66);
+        assert(g.view.errors == 1 && g.view.error_groups == 1 && !g.view.index);
+        assert(guide_press_at(&g, 60, 60000));
+        assert(g.view.index == 1 && !g.view.matched && !g.view.wrong_count);
+        assert(!guide_press_at(&g, 62, 61000));
+    }
+    guide_begin(&g, song);
+    assert(guide_press_at(&g, 66, 0) && guide_press_at(&g, 50, 16));
+    assert(g.view.wrong_count == 2 && g.view.wrong[0] == 66 && guide_wrong(&g.view) == 50);
+    // The window is measured from the first mistake, not the previous one.
+    assert(guide_press_at(&g, 61, CHORD_WINDOW_MS + 1));
+    assert(g.view.wrong_count == 1 && guide_wrong(&g.view) == 61);
+    assert(guide_press_at(&g, 62, 70) && guide_press_at(&g, 61, 71));
+    assert(g.view.wrong_count == 1 && guide_wrong(&g.view) == 61);
+    assert(guide_press_at(&g, 48, 200) && !g.view.wrong_count && g.view.matched == 1);
+    for (int i = 0; i < STEP_NOTES + 1; ++i) assert(guide_press_at(&g, i, 201));
+    assert(g.view.wrong_count == STEP_NOTES && g.view.wrong[0] == 1);
+    assert(guide_wrong(&g.view) == STEP_NOTES && g.view.matched == 1);
+    assert(g.view.errors == 6 + STEP_NOTES && g.view.error_groups == 1);
+    assert(g.view.first_error_measure == 3);
+    guide_interrupt(&g);
+    assert(!g.view.matched && !g.view.wrong_count && !g.view.index);
+    free(song);
+}
+
 int main(void)
 {
     test_loaded_song();
+    test_chord_feedback();
     test_crossing_and_unison();
     puts("Lesson loading and guide tests passed");
 }

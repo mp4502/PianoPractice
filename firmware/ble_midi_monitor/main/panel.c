@@ -512,21 +512,68 @@ static void flow_screen(const panel_view_t *v)
     }
 }
 
+// A full chord may be wider than the caption. In that case keep the
+// comparison on the staff and spell out just the keys needing attention.
+static bool pitch_line(char line[64], const uint8_t *pitches, unsigned n, uint16_t skip, int limit)
+{
+    unsigned count = 0;
+    line[0] = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        if (skip & (1u << i)) continue;
+        char name[6];
+        pitch_name(name, pitches[i]);
+        if (count++) strcat(line, " ");
+        strcat(line, name);
+    }
+    int width = 0;
+    for (const char *p = line; *p; ++p) width += glyph(*p, true)->width;
+    if (width <= limit) return true;
+    snprintf(line, 64, "%u 个音", count);
+    return false;
+}
+
+static void comparison_labels(const guide_view_t *g, const score_step_t *played)
+{
+    char left[64], right[64];
+    bool complete = pitch_line(left, g->target.notes, g->target.count, 0, 97) &&
+                    pitch_line(right, played->notes, played->count, 0, 81);
+    if (!complete) {
+        pitch_line(left, g->target.notes, g->target.count, g->matched, 97);
+        pitch_line(right, g->wrong, g->wrong_count, 0, 81);
+    }
+    rounded(5, 165, 101, 34, 6, true);
+    rounded(7, 167, 97, 30, 4, false);
+    label(6, 174, 99, complete || !g->matched ? "应弹" : "还差", true, true, true);
+    label(6, 190, 99, left, true, true, true);
+    rounded(110, 165, 85, 34, 6, true);
+    label(111, 174, 83, complete ? "实弹" : "错音", true, true, false);
+    label(111, 190, 83, right, true, true, false);
+}
+
 static void guide_screen(const panel_view_t *v)
 {
     const guide_view_t *g = &v->guide;
     bool plain = v->kind == VIEW_GUIDE_PLAIN;
-    staff_target(frame, &g->target, g->matched, plain);
+    if (g->wrong_count) {
+        score_step_t played = staff_compare(frame, g, plain);
+        if (!plain) comparison_labels(g, &played);
+    } else {
+        staff_target(frame, &g->target, g->matched, plain);
+    }
     if (plain) return;
 
     box(6, 9, 4, 13, true);
     box(13, 9, 4, 13, true);
     label(22, 15, 36, "暂停", true, false, true);
     char status[32];
-    if (g->wrong >= 0) {
-        char wrong[6];
-        pitch_name(wrong, g->wrong);
-        snprintf(status, sizeof(status), "错音 %s", wrong);
+    if (g->wrong_count) {
+        if (g->wrong_count == 1) {
+            char wrong[6];
+            pitch_name(wrong, g->wrong[0]);
+            snprintf(status, sizeof(status), "错音 %s", wrong);
+        } else {
+            snprintf(status, sizeof(status), "%u 个错音", (unsigned)g->wrong_count);
+        }
         rounded(55, 3, 90, 24, 6, true);
         label(55, 15, 90, status, false, true, false);
     } else {
@@ -539,6 +586,7 @@ static void guide_screen(const panel_view_t *v)
         box(5, 29, 190, 1, true);
         box(5, 28, 190*g->index/g->total, 3, true);
     }
+    if (g->wrong_count) return;
     char names[STEP_NOTES][6];
     unsigned n = 0;
     int width = 0;
