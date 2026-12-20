@@ -1,7 +1,32 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {demo,exportCard,cardFilename}=require('../score.js');
+const {demo,exportCard,cardFilename,beatText,tupletLabel}=require('../score.js');
 const card=score=>JSON.parse(exportCard(score));
+
+test('optional ratio is a display hint, independent of full precision card beats',()=>{
+  const score=demo();
+  score.events[1].beat=1+1/3;
+  score.events[1].tuplet=[3,2];
+  const event=card(score).measures[0].events[1];
+  assert.deepEqual(event,{beat:1+1/3,right:[62],left:[],tuplet:[3,2]});
+  assert.equal(beatText(event.beat),'1+1/3');
+  assert.equal(beatText(1+85/256),'1.332');
+  assert.equal(beatText(2.125),'2.125');
+  assert.equal(tupletLabel(event.tuplet),'三连音');
+  for(const bad of [true,[],[3],[0,2],[2,-1],[3,2.5],[256,128],[3,2,1]]){
+    score.events[1].tuplet=bad;
+    assert.throws(()=>exportCard(score),/连音组/);
+  }
+});
+test('special written value must identify an unambiguous note and staff',()=>{
+  const score=demo(true),first=score.events[0];
+  first.value=[32,0,1];
+  assert.deepEqual(card(score).measures[0].events[0].value,[32,0,1]);
+  for(const bad of [true,[],[4],[32,0],[3,0,0],[0,2,0],[4,0,0],[4,5,0],[32,0,3]]){
+    first.value=bad;
+    assert.throws(()=>exportCard(score),/时值/);
+  }
+});
 
 test('both arrangements export as distinct v1 files with the original tempo and all measures',()=>{
   for(const grand of [false,true]){

@@ -5,11 +5,134 @@
   const each=(el,n)=>Array.from(el?.children||[]).filter(x=>x.localName===n);
   const one=(el,n)=>each(el,n)[0];
   const val=(el,n,f='')=>one(el,n)?.textContent.trim()||f;
-  const durationValues=[4,3,2,1.5,1,.75,.5,.375,.25];
-  function writtenDuration(note,fallback) {
-    const type=val(note,'type'),dots=each(note,'dot').length;
-    const base={whole:4,half:2,quarter:1,eighth:.5,'16th':.25}[type];
-    return typeof base==='number' && dots<=1 ? base*(dots?1.5:1) : fallback;
+  const noteTypes=['maxima','long','breve','whole','half','quarter','eighth','16th',
+                   '32nd','64th','128th','256th','512th','1024th'];
+  const baseOf=type=>2**(5-noteTypes.indexOf(type));
+  const dotted=(base,dots)=>base*(2-2**(-dots));
+  function timeChange(note,invalid) {
+    const mod=one(note,'time-modification');
+    if(!mod)return;
+    const actual=Number(val(mod,'actual-notes')),normal=Number(val(mod,'normal-notes'));
+    const normalType=val(mod,'normal-type'),normalDots=each(mod,'normal-dot').length;
+    if(![actual,normal].every(n=>Number.isInteger(n) && n>=1 && n<=255) ||
+       (normalType && !noteTypes.includes(normalType)) || (!normalType && normalDots) || normalDots>4)
+      invalid('的连音组比例或标准时值无效。');
+    return {actual,normal,normalType,normalDots};
+  }
+  // MusicXML duration advances the clock. Type and dots describe the printed
+  // value, even when ticks are rounded or a chord member sounds shorter.
+  function notation(note,d,mod,invalid) {
+    let type=val(note,'type'),dots=each(note,'dot').length;
+    if((type && !noteTypes.includes(type)) || dots>4)invalid('的音符类型或附点数量不支持。');
+    if(!type) {
+      if(one(note,'grace'))type='eighth';
+      else if(one(note,'rest')?.getAttribute('measure')==='yes')type='whole';
+      else {
+        const value=mod ? d*mod.actual/mod.normal : d;
+        // Some exporters omit the graphic fields. Infer only values that
+        // can actually be written, without quantizing the performance.
+        for(let i=dots;!type && i<=(dots||4);i++) {
+          type=noteTypes.find(t=>Math.abs(dotted(baseOf(t),i)-value)<1e-9);
+          if(type)dots=i;
+        }
+        // A duration can be valid even when the exporter supplied no
+        // printable value. Never round a tick or invent a flag for it.
+        if(!type)return {type:null,base:null,dots,writtenDuration:null};
+      }
+    }
+    const base=baseOf(type);
+    return {type,base,dots,writtenDuration:dotted(base,dots)};
+  }
+  function beatText(beat) {
+    // Leave binary subdivisions like 4.5 and 1.125 familiar. Use a
+    // fraction for a repeating decimal instead of displaying 16 digits.
+    const whole=Math.floor(beat),part=beat-whole;
+    if(Math.abs(beat*1000-Math.round(beat*1000))>1e-6)for(let q=3;q<=32;q++){
+      const n=Math.round(part*q);
+      if(n>0 && n<q && Math.abs(part-n/q)<1e-6)return whole+'+'+n+'/'+q;
+    }
+    return String(Number(beat.toFixed(4)));
+  }
+  function tupletLabel(ratio) {
+    if(!ratio)return '';
+    return (['','','二','三','四','五','六','七','八','九'][ratio[0]]||ratio[0])+'连音';
+  }
+  function valueLabel(value) {
+    if(!value)return '';
+    const [unit,dots,staff]=value;
+    const names={1:'全',2:'二分',4:'四分',8:'八分',16:'十六分',32:'三十二分',64:'六十四分'};
+    return ['','上行','下行'][staff]+['','附点','双附点','三附点','四附点'][dots]+
+      (names[unit]||unit+' 分')+'音符';
+  }
+  // A compact hint for exceptionally short or multiply dotted notes.
+  // Only name a staff when all of its new pitches have that written value.
+  function valueAt(items) {
+    const rows=[[],[]];
+    for(const {g,staff} of items)if(!g.grace)for(const p of g.pitches)if(!p.held){
+      const printed='base' in p?p:g;
+      const unit=printed.base?4/printed.base:0,dots=printed.dots;
+      rows[staff].push({unit,dots});
+    }
+    const [a,b]=rows.map(row=>{
+      const first=row[0];
+      if(first?.unit>=1 && (first.unit>=32 || first.dots>=2) &&
+         row.every(v=>v.unit===first.unit && v.dots===first.dots))return first;
+    });
+    if((!a&&!b) || (a&&b&&(a.unit!==b.unit || a.dots!==b.dots)))return;
+    const {unit,dots}=a||b;
+    return [unit,dots,rows.every(row=>row.length) && !(a&&b) ? (a?1:2) : 0];
+  }
+  // Graphic tuplet spans are separate from the (possibly cumulative)
+  // time-modification on a note. The same number can be in use in both
+  // staves or in different voices, and spans can continue over a barline.
+  function tupletSpans(){
+    const voices=new Map();
+    let serial=0;
+    function add(item,note,invalid) {
+      const key=item.staff+'/'+item.voice;
+      const marks=each(note,'notations').flatMap(n=>each(n,'tuplet'));
+      if(!marks.length && !voices.has(key))return;
+      const open=voices.get(key)||new Map();
+      for(const m of marks) {
+        const type=m.getAttribute('type'),num=Number(m.getAttribute('number')||1);
+        if(!['start','stop'].includes(type) || !Number.isInteger(num) || num<1)
+          invalid('的连音组标记无效。');
+        if(type!=='start')continue;
+        const mod=item.timeModification;
+        const actual=Number(val(one(m,'tuplet-actual'),'tuplet-number',mod?.actual));
+        const normal=Number(val(one(m,'tuplet-normal'),'tuplet-number',mod?.normal));
+        const show=m.getAttribute('show-number')||'actual',bracket=m.getAttribute('bracket');
+        const placement=m.getAttribute('placement');
+        if(open.has(num) || ![actual,normal].every(n=>Number.isInteger(n)&&n>0&&n<=255) ||
+           !['actual','both','none'].includes(show) || ![null,'yes','no'].includes(bracket) ||
+           ![null,'above','below'].includes(placement))invalid('的连音组起点或标记无效。');
+        open.set(num,{span:{id:++serial,actual,normal,show,bracket,placement},invalid});
+      }
+      if(open.size)item.tuplets=Array.from(open.values(),t=>t.span);
+      for(const m of marks)if(m.getAttribute('type')==='stop') {
+        const num=Number(m.getAttribute('number')||1);
+        if(!open.delete(num))invalid('的连音组缺少起点。');
+      }
+      if(open.size)voices.set(key,open);
+      else voices.delete(key);
+    }
+    function finish() {
+      for(const open of voices.values())for(const t of open.values())t.invalid('开始的连音组缺少终点。');
+    }
+    return {add,finish};
+  }
+  // A single guide hint cannot describe two different simultaneous ratios.
+  // Their printed spans still belong to the original voices.
+  function tupletAt(items) {
+    let ratio;
+    for(const {g} of items) {
+      if(!g.pitches.some(p=>!p.held))continue;
+      const t=g.tuplets ? g.tuplets.findLast(t=>t.show!=='none') : !g.tremolo && g.timeModification;
+      if(!t || t.actual===t.normal)continue;
+      if(ratio && (t.actual!==ratio[0] || t.normal!==ratio[1]))return;
+      ratio=[t.actual,t.normal];
+    }
+    return ratio;
   }
   function pitchOf(n,flats=false) {
     const ix=(flats?[0,1,1,2,2,3,4,4,5,5,6,6]:[0,0,1,1,2,3,3,4,4,5,5,6])[n%12];
@@ -87,17 +210,38 @@
         const shift=octaveShift(part.sign,part.items.flatMap(g=>g.pitches.filter(p=>!p.held)));
         for(const g of part.items)g.octaves??=shift;
       }
-      const positions=sorted(bar.parts.flatMap(p=>p.items.map(x=>x.at)));
+      const timeline=new Map();
+      for(const [staff,part] of bar.parts.entries())for(const g of part.items){
+        if(!timeline.has(g.at))timeline.set(g.at,[]);
+        timeline.get(g.at).push({g,staff});
+      }
+      const positions=sorted([...timeline.keys()]);
       if(!positions.length) positions.push(0);
+      // Prefer page boundaries between printed tuplet groups. For spans
+      // wider than a whole row, keep making progress one row at a time.
+      const spans=new Map(),within=new Set();
+      const widths=[],padding=[];
+      for(const [i,at] of positions.entries()){
+        const items=timeline.get(at)||[],visible=[0,0];
+        let dense=false,dots=0;
+        for(const {g,staff} of items){
+          const part=bar.parts[staff];
+          if(!g.hidden)visible[staff]++;
+          dense ||= g.pitches.some(v=>accidentalFor(v,part.fifths,true)!==null);
+          dots=Math.max(dots,g.dots||0,...g.pitches.map(p=>p.dots||0));
+          for(const t of g.tuplets||[]){
+            if(spans.has(t.id))for(let j=spans.get(t.id)+1;j<=i;j++)within.add(j);
+            spans.set(t.id,i);
+          }
+        }
+        padding.push(Math.max(0,dots-1)*5);
+        widths.push((dense?24:18)+(visible.some(n=>n>1)?10:0)+padding[i]);
+      }
       let start=0;
       while(start<positions.length) {
         let stop=start, width=0;
         while(stop<positions.length) {
-          const at=positions[stop];
-          const dense=bar.parts.some(p=>p.items.some(g=>g.at===at && g.pitches.some(v=>accidentalFor(v,p.fifths,true)!==null)));
-          const layered=bar.parts.some(part=>part.voices.length>1 &&
-            part.items.filter(g=>g.at===at && !g.hidden).length>1);
-          const w=(dense?24:18)+(layered?10:0);
+          const w=widths[stop];
           if(width+w>144 && stop>start)break;
           width+=w;stop++;
         }
@@ -108,15 +252,21 @@
           const split=positions.findIndex((at,i)=>i>=middle && i<=stop && Number.isInteger(at*bar.den/4));
           stop=split<0?Math.min(middle,stop):split;
         }
+        let cut=stop;
+        while(cut>start && within.has(cut))cut--;
+        if(cut>start)stop=cut;
         const columns=positions.slice(start,stop);
-        const line={...bar,index:lines.length,columns,first:start===0,last:stop===positions.length,events:[],
+        const line={...bar,index:lines.length,columns,padding:padding.slice(start,stop),
+          first:start===0,last:stop===positions.length,events:[],
           parts:bar.parts.map(p=>({...p,items:p.items.filter(x=>columns.includes(x.at))}))};
         for(const at of columns) {
-          const items=bar.parts.flatMap((p,staff)=>p.items.filter(g=>g.at===at).map(g=>({g,staff})));
+          const items=timeline.get(at)||[];
           // A tie's stop has a written head, but it is not a fresh key press.
           // Keep the distinct written voices even for a unison. Only the key
           // set used by playback and the two matchers is unique per onset.
-          const notes=items.flatMap(({g,staff})=>g.pitches.filter(p=>!p.held).map(p=>({...p,staff,voice:g.voice})));
+          const notes=items.flatMap(({g,staff})=>g.pitches.filter(p=>!p.held).map(p=>({
+            ...p,staff,voice:g.voice,sustain:p.sustain??p.duration??g.d
+          })));
           if(!notes.length)continue;
           const anchor=items[0].g.anchor;
           const beat=1+((bar.pickupOffset||0)+(anchor??at))*bar.den/4;
@@ -124,6 +274,10 @@
                        pitches:notes,notes:sorted(notes.map(v=>v.n))};
           if(bar.pickup)event.pickup=true;
           if(anchor!==undefined)event.grace=true;
+          const ratio=tupletAt(items);
+          if(ratio)event.tuplet=ratio;
+          const value=valueAt(items);
+          if(value)event.value=value;
           events.push(event);line.events.push(event);
         }
         lines.push(line);start=stop;
@@ -171,14 +325,23 @@
     if(parts.length!==1)throw Error('请选择单个钢琴声部，可包含高低音两行。多乐器请先分谱。');
     const title=val(one(doc,'work'),'work-title')||val(doc,'movement-title')||fileTitle;
     let divisions=1,num=4,den=4,clock=0,staves=1,bpm=0;
-    const clefs=['G','F'],fifths=[0,0],marks=[[],[]],bars=[],ties=new Map();
+    const clefs=['G','F'],fifths=[0,0],marks=[[],[]],bars=[],ties=new Map(),spans=tupletSpans();
     let lastPosition=-Infinity;
     const measures=each(parts[0],'measure');
     if(measures.length>1500) throw Error('请截取不超过 1500 小节的片段。');
     for(const m of measures){
       const label=(m.getAttribute('number')||String(bars.length+1)).slice(0,8);
       function invalid(msg){throw Error('第 '+label+' 小节'+msg);}
-      let at=0,end=0,prior=null;
+      let at=0,end=0,prior=null,ticks=0;
+      // Add native MusicXML ticks first, then divide once per position.
+      // e.g. six 1/6 notes and one quarter meet at exactly the same instant.
+      function advance(delta) {
+        ticks+=delta;
+        if(!Number.isInteger(ticks))ticks=Number(ticks.toPrecision(15));
+        if(ticks<0)invalid('的声部时间超出范围。');
+        at=ticks/divisions;
+        end=Math.max(end,at);
+      }
       const groups=[[],[]];
       for(const e of m.children) {
         const tag=e.localName;
@@ -186,7 +349,8 @@
           if(at && (one(e,'time')||one(e,'clef')||one(e,'key')))invalid('有小节内换拍、换调号或换谱号，请分段。');
           const time=one(e,'time');
           if(time){num=Number(val(time,'beats'));den=Number(val(time,'beat-type'));}
-          divisions=Number(val(e,'divisions',divisions));
+          const unit=Number(val(e,'divisions',divisions));
+          if(unit!==divisions){divisions=unit;ticks=at*divisions;}
           staves=Number(val(e,'staves',staves));
           if(!(divisions>0 && divisions<=1e7 && num>=1 && num<=32 && [1,2,4,8,16,32].includes(den)))invalid('的拍号或时值不支持。');
           if(![1,2].includes(staves)||one(e,'transpose'))invalid('只支持未移调的单、双行钢琴谱。');
@@ -218,34 +382,39 @@
             marks[staff].push({time,id,type,shift:(type==='down'?1:-1)*(size===8?1:2),invalid});
           }
         } else if(['backup','forward','note'].includes(tag)) {
-          const d=Number(val(e,'duration'))/divisions;
+          const length=Number(val(e,'duration')),d=length/divisions;
           if(tag!=='note'){
             if(!(d>0 && d<1e4))invalid('的声部时间有误。');
-            at+=tag==='backup'?-d:d;at=Math.round(at*1e6)/1e6;
-            if(at<0)invalid('的声部时间超出范围。');
-            end=Math.max(end,at);prior=null;continue;
+            advance(tag==='backup'?-length:length);
+            prior=null;continue;
           }
           const staff=Number(val(e,'staff',1))-1;
           if(![0,1].includes(staff))invalid('超过两个谱表。');
           staves=Math.max(staves,staff+1);
           if(groups[staff].length>=128)invalid('音符过密，请分成短句。');
-          if(one(e,'time-modification'))invalid('有暂不支持的连音组，请先导出简化谱。');
           const rest=one(e,'rest'),fullRest=rest?.getAttribute('measure')==='yes';
           const grace=!!one(e,'grace');
           if(grace && (rest||one(e,'duration')))invalid('的倚音格式不支持。');
-          if(!grace && (!Number.isFinite(d)||d<=0||d>64||(!fullRest && !durationValues.includes(d))))invalid('有不支持的音符时值。');
+          if(!grace && (!Number.isFinite(d)||d<=0||d>128))invalid('的音符时值无效。');
           const chord=one(e,'chord'),voice=val(e,'voice',chord && prior ? prior.voice : '1');
+          const mod=timeChange(e,invalid)??(chord?prior?.timeModification:undefined);
+          const printed=notation(e,d,mod,invalid);
           let item;
           if(chord) {
             if(!prior || prior.staff!==staff || prior.voice!==voice || prior.grace!==grace ||
                d>prior.d || prior.rest || rest)invalid('和弦声部或时值不一致。');
             item=prior;
           } else {
-            item={at,d,staff,voice,stem:val(e,'stem'),pitches:[],rest:!!rest,fullRest,grace};
+            item={at,d,...printed,staff,voice,stem:val(e,'stem'),pitches:[],rest:!!rest,fullRest,grace};
+            if(grace)item.slash=one(e,'grace').getAttribute('slash')==='yes';
+            if(mod)item.timeModification=mod;
+            if(mod && e.getElementsByTagNameNS('*','tremolo').length)item.tremolo=true;
+            if(one(e,'beam'))item.beams=each(e,'beam').map(b=>({number:Number(b.getAttribute('number')||1),type:b.textContent.trim()}));
             if(rest && e.getAttribute('print-object')==='no')item.hidden=true;
             groups[staff].push(item);
-            at+=d;end=Math.max(end,at);prior=item;
+            advance(length);prior=item;
           }
+          if(!chord || one(one(e,'notations'),'tuplet'))spans.add(item,e,invalid);
           if(!rest){
             const p=one(e,'pitch'), ix=chars.indexOf(val(p,'step','?')),oct=Number(val(p,'octave',NaN)),alt=Number(val(p,'alter',0));
             if(ix===-1 || !Number.isInteger(oct) || ![-1,0,1].includes(alt))invalid('有无法显示的音高。');
@@ -260,23 +429,28 @@
             // A shorter chord member shares its onset with the first note.
             // Its sound length and printed value may differ (e.g. a dotted
             // head played shorter). Neither advances the part cursor.
-            if(chord && d!==item.d) {
+            if(chord && (d!==item.d || printed.writtenDuration!==item.writtenDuration)) {
               pch.duration=d;
-              pch.writtenDuration=writtenDuration(e,d);
+              Object.assign(pch,printed);
               pch.stem=val(e,'stem',item.stem);
             }
             const types=new Set([...each(e,'tie'),...each(one(e,'notations'),'tied')].map(t=>t.getAttribute('type')));
             if(types.size) {
               const key=staff+'/'+voice+'/'+n;
+              let origin=pch;
               if(grace)invalid('有带延音线的倚音，请先简化。');
               if(types.has('stop')||types.has('continue')) {
-                if(!ties.has(key)||Math.abs(ties.get(key)-(clock+item.at))>1e-5)
+                const tied=ties.get(key);
+                if(!tied||Math.abs(tied.end-(clock+item.at))>1e-5)
                   invalid('的 '+label+' 延音线缺少相邻的起音。');
+                origin=tied.origin;
+                origin.sustain+=d;
                 ties.delete(key);
                 pch.held=true;
               }
               if(types.has('start')||types.has('continue')) {
-                ties.set(key,clock+item.at+d);
+                origin.sustain??=d;
+                ties.set(key,{end:clock+item.at+d,origin});
                 pch.tieStart=true;
               }
             }
@@ -317,6 +491,7 @@
       first.pickup=true;
       first.pickupOffset=first.num*4/first.den-first.duration;
     }
+    spans.finish();
     applyOctaves(bars,marks);
     return makeScore(title,bars,bpm||80);
   }
@@ -409,7 +584,7 @@
       measures.push(bar);
     }
     if(!score.events.length)throw Error('乐谱里没有可弹奏的音。');
-    for(const {bar,line,at,beat,pitches,grace} of score.events){
+    for(const {bar,line,at,beat,pitches,grace,tuplet,value} of score.events){
       const {events}=measures[bar],{parts}=score.lines[line];
       const where=barName(score.lines[line]);
       const prior=events.at(-1);
@@ -450,6 +625,18 @@
       }
       if(wouldShift||octaves.some(Boolean))event.octaves=octaves;
       if(grace)event.grace=true;
+      if(tuplet) {
+        if(!Array.isArray(tuplet)||tuplet.length!==2||!tuplet.every(n=>Number.isInteger(n)&&n>=1&&n<=255))
+          throw Error(where+'的连音组比例无效。');
+        event.tuplet=tuplet;
+      }
+      if(value) {
+        if(!Array.isArray(value)||value.length!==3||![1,2,4,8,16,32,64,128,256,512,1024].includes(value[0])||
+           ![0,1,2,3,4].includes(value[1])||![0,1,2].includes(value[2])||
+           (value[0]<32 && value[1]<2) || (value[2] && (!right.length||!left.length)))
+          throw Error(where+'的时值提示无效。');
+        event.value=value;
+      }
       events.push(event);
     }
     if(measures.some(m=>m.events.at(-1)?.grace))throw Error('倚音后缺少同一拍的主音。');
@@ -468,6 +655,7 @@
     });
     return {...makeScore('晨光练习曲',bars,80),arrangement:grand?'双手版':'单手版'};
   }
-  root.InkScore={readXml,readFile,demo,pitchOf,written,keyAlter,accidentalFor,exportCard,cardFilename,barName,barCount};
+  root.InkScore={readXml,readFile,demo,pitchOf,written,keyAlter,accidentalFor,exportCard,cardFilename,barName,barCount,
+    beatText,tupletLabel,valueLabel};
   if(typeof module!=='undefined' && module.exports)module.exports=root.InkScore;
 })(globalThis);

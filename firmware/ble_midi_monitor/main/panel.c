@@ -457,6 +457,26 @@ static unsigned issue_count(const panel_view_t *v)
     return s->wrong + s->missing + s->extra;
 }
 
+static void beat_text(char out[16], float beat)
+{
+    // Avoid long repeating decimals. Rounded MusicXML ticks keep their own
+    // decimal position instead of being snapped to a nominal tuplet.
+    if (beat >= 1 && beat < 100) {
+        unsigned whole = (unsigned)beat;
+        float part = beat - whole;
+        float decimal = (unsigned)(part * 1000 + 0.5f) / 1000.0f - part;
+        for (unsigned d = 3; d <= 32 && (decimal < -0.000002f || decimal > 0.000002f); ++d) {
+            unsigned n = (unsigned)(part * d + 0.5f);
+            float error = part - (float)n/d;
+            if (n && n < d && error > -0.000002f && error < 0.000002f) {
+                snprintf(out, 16, "%u+%u/%u", whole, n, d);
+                return;
+            }
+        }
+    }
+    snprintf(out, 16, "%.6g", (double)beat);
+}
+
 static void flow_screen(const panel_view_t *v)
 {
     const flow_summary_t *s = &v->flow.summary;
@@ -471,8 +491,9 @@ static void flow_screen(const panel_view_t *v)
               false, true, true);
         snprintf(text, sizeof(text), "%u / %u", (unsigned)v->flow.cursor+1, count);
         label(123, 17, 76, text, true, true, true);
-        char bar[24];
-        snprintf(text, sizeof(text), "%s  第 %.4g 拍%s%s", measure_name(bar,v->flow.measure), (double)v->flow.beat,
+        char bar[24], beat[16];
+        beat_text(beat, v->flow.beat);
+        snprintf(text, sizeof(text), "%s  第 %s 拍%s%s", measure_name(bar,v->flow.measure), beat,
                  v->flow.grace ? "倚音" : "", e->position < 0 ? "前" : e->position > 0 ? "后" : "");
         note(58, text);
         box(99, 77, 1, 60, true);
@@ -628,9 +649,27 @@ static void guide_screen(const panel_view_t *v)
         note(189, lines[1]);
     } else {
         rounded(5, 167, 190, 30, 7, true);
-        label(7, 182, 42, g->matched ? "还差" : g->target.grace ? "倚音" : "应弹", true, true, false);
-        box(50, 174, 1, 16, false);
-        label(53, 182, 140, lines[0], false, true, false);
+        const char *hint = g->matched ? "还差" : g->target.grace ? "倚音" : "应弹";
+        int divider = 50;
+        if (!g->matched && !g->target.grace && g->target.actual) {
+            snprintf(status, sizeof(status), g->target.actual < 10 ? "%u连音" : "%u连",
+                     (unsigned)g->target.actual);
+            hint = status;
+        } else if (!g->matched && !g->target.grace && g->target.value && width<=112) {
+            const char *row = g->target.value_staff==1 ? "上" : g->target.value_staff==2 ? "下" : "";
+            if (g->target.dots >= 2) {
+                const char *dots = g->target.dots==2 ? "双" : g->target.dots==3 ? "三" : "四";
+                snprintf(status, sizeof(status), "%s%s附点", row, dots);
+            } else {
+                snprintf(status, sizeof(status), "%s1/%u%s", row, (unsigned)g->target.value,
+                         g->target.dots ? "·" : "");
+            }
+            hint = status;
+            divider = 73;
+        }
+        label(7, 182, divider-8, hint, true, true, false);
+        box(divider, 174, 1, 16, false);
+        label(divider+3, 182, 190-divider, lines[0], false, true, false);
     }
 }
 

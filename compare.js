@@ -5,6 +5,17 @@
   const alpha = ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
   const name = n => alpha[n % 12] + (Math.floor(n/12) - 1);
   const sorted = a => [...new Set(a)].sort((x,y) => x-y);
+  // Keep consecutive fast attacks distinct. Allow up to two thirds of
+  // the shortest gap in this take, capped at the normal chord tolerance.
+  function chordWindow(events,bpm) {
+    let windowMs=68;
+    if(!(bpm>0))return windowMs;
+    for(let i=1;i<events.length;i++) {
+      const gap=events[i].time-events[i-1].time;
+      if(gap>0)windowMs=Math.min(windowMs,Math.round(gap*40000/bpm));
+    }
+    return windowMs;
+  }
   function groupPlayed(keys, windowMs=68) {
     const result=[];
     for (const {note,ms,separate} of keys.slice().sort((a,b)=>a.ms-b.ms)) {
@@ -78,7 +89,7 @@
     return {rows,issues};
   }
   // Read an SMF performance, maintaining the global tempo map across tracks.
-  function readMidi(bytes) {
+  function readMidi(bytes,score=[]) {
     const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
     let pos=0, end=bytes.length;
     const requireBytes=n=>{if(n<0 || pos+n>end) throw Error('MIDI 数据不完整。');};
@@ -127,15 +138,19 @@
         if(events.length>50000)throw Error('演奏文件过长，请先截取片段。');
       }
     }
-    let us=500000, prev=0, ms=0;
+    let us=500000, prev=0, ms=0,fastest=0;
     const keys=[];
     for(const e of events.sort((a,b)=>a.tick-b.tick)){
       ms+=(e.tick-prev)*us/ppq/1000;prev=e.tick;
-      if(e.us)us=e.us;else keys.push({note:e.note,ms});
+      if(e.us)us=e.us;
+      else {
+        fastest=Math.max(fastest,60000000/us);
+        keys.push({note:e.note,ms});
+      }
     }
     if(!keys.length)throw Error('MIDI 文件里没有可用的钢琴按键。');
-    return groupPlayed(keys);
+    return groupPlayed(keys,chordWindow(score,fastest));
   }
-  root.InkCompare={name,sorted,groupPlayed,align,readMidi};
+  root.InkCompare={name,sorted,chordWindow,groupPlayed,align,readMidi};
   if(typeof module!=='undefined' && module.exports)module.exports=root.InkCompare;
 })(globalThis);

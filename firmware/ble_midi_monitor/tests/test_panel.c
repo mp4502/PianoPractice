@@ -573,6 +573,37 @@ static void test_octave_lines(void)
     check_comparison(&v.guide,true);
 }
 
+static void test_tuplet_hints(void)
+{
+    panel_view_t v = {.kind=VIEW_GUIDE,.connected=true,.guide={.total=3,
+        .target={.measure=1,.beat=1,.count=2,.upper=2,.notes={48,60}}}};
+    uint8_t normal[PANEL_BYTES],marked[PANEL_BYTES];
+    panel_render(&v,normal);
+    v.guide.target.actual=3;
+    v.guide.target.normal=2;
+    panel_render(&v,marked);
+    assert(memcmp(normal,marked,PANEL_BYTES));
+    assert(!memcmp(normal,marked,25*163)); // the two written pitches never move
+    v.guide.matched=1; panel_render(&v,marked);
+    v.guide.target.actual=0; panel_render(&v,normal);
+    assert(!memcmp(normal,marked,PANEL_BYTES)); // pending notes take priority
+    v.guide.matched=0;
+    v.guide.target.value=32;
+    v.guide.target.value_staff=1;
+    panel_render(&v,normal);
+    v.guide.target.dots=2;
+    v.guide.target.value=4;
+    panel_render(&v,marked);
+    assert(memcmp(normal,marked,PANEL_BYTES));
+    assert(!memcmp(normal,marked,25*163));
+    v=(panel_view_t){.kind=VIEW_ISSUE,.connected=true,.flow={.summary.wrong=1,
+        .issue={.want=62,.got=63},.measure=1,.beat=4.0f/3,.has_issue=true}};
+    panel_render(&v,marked);
+    v.flow.beat=1.33203125f;
+    panel_render(&v,normal);
+    assert(memcmp(normal,marked,PANEL_BYTES));
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
@@ -587,6 +618,7 @@ int main(int argc, char **argv)
     test_comparison();
     test_octave_lines();
     test_source_notation();
+    test_tuplet_hints();
     if (!preview) {
         puts("Panel tests passed");
     }

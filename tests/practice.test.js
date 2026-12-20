@@ -6,6 +6,16 @@ const {demo,written}=require('../score.js');
 const {Guide,Take,forBars,problemBars,range}=require('../practice.js');
 const song=demo(), grand=demo(true);
 
+test('fast notes keep separate attacks while a real chord and an explicit simulator chord stay together',()=>{
+  const take=new Take(42);
+  take.press(60,0);take.press(48,42);take.press(62,63);take.press(64,125);
+  assert.deepEqual(take.played.map(e=>e.notes),[[48,60],[62],[64]]);
+  take.press(65,130,true);take.stack=true;take.press(53,2000,true);
+  assert.deepEqual(take.played.at(-1),{notes:[53,65],ms:130});
+  take.undo();
+  assert.deepEqual(take.played.at(-1),{notes:[65],ms:130});
+});
+
 test('step mode waits for the exact octave, advances across pages, handles repeated C4',()=>{
   const step=new Guide(forBars(song,null));
   step.press(48);

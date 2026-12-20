@@ -49,9 +49,49 @@ static void check_pickup(void)
     }
 }
 
+static void check_tuplets(void)
+{
+    const char *doc = START "{\"events\":["
+        "{\"tuplet\":[3,2],\"beat\":1,\"right\":[60],\"left\":[48]},"
+        "{\"beat\":1.3333333333333333,\"right\":[62],\"left\":[],\"tuplet\":[3,2]},"
+        "{\"beat\":1.6666666666666665,\"right\":[64],\"left\":[],\"tuplet\":[3,2]},"
+        "{\"beat\":2,\"right\":[65],\"left\":[53],\"value\":[32,0,1]}"
+        "],\"number\":1,\"time\":[6,8]}]}";
+    card_score_t info;
+    assert(card_score_validate((const uint8_t *)doc,strlen(doc),&info));
+    FILE *f = tmpfile();
+    assert(f && fputs(doc,f)>=0);
+    rewind(f);
+    score_step_t steps[4];
+    assert(card_score_decode(f,&info,steps,4));
+    assert(info.groups==4 && steps[0].notes[0]==48 && steps[0].notes[1]==60);
+    for (int i=0; i<4; ++i) {
+        assert(steps[i].beats==6 && steps[i].unit==8);
+        assert(steps[i].actual==(i<3?3:0) && steps[i].normal==(i<3?2:0));
+    }
+    assert(steps[1].beat==4.0f/3 && steps[2].beat==5.0f/3);
+    assert(steps[3].value==32 && steps[3].dots==0 && steps[3].value_staff==1);
+    assert(!fclose(f));
+    const char *bad[] = {"[]","[3]","[0,2]","[-3,2]","[3,0]","[256,1]","[3,2.1]",
+        "[3,2,1]","true","\"3:2\"","[3,2],\"tuplet\":[5,4]"};
+    for (unsigned i=0; i<sizeof(bad)/sizeof(*bad); ++i) {
+        char buf[256];
+        snprintf(buf,sizeof(buf),START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"tuplet\":%s}" END,bad[i]);
+        assert(!read_text(buf,strlen(buf),0));
+        assert(!card_score_validate((const uint8_t *)buf,strlen(buf),&info));
+    }
+    const char *invalid[] = {"[]","[3,0,0]","[4,0,0]","[4,2,3]","[4,5,0]","[32,0,1]","[32,0]","[64,1,0,1]"};
+    for (unsigned i=0; i<sizeof(invalid)/sizeof(*invalid); ++i) {
+        char buf[256];
+        snprintf(buf,sizeof(buf),START BAR "{\"value\":%s,\"beat\":1,\"left\":[],\"right\":[60]}" END,invalid[i]);
+        assert(!read_text(buf,strlen(buf),0));
+    }
+}
+
 int main(void)
 {
     check_pickup();
+    check_tuplets();
     // A run of unmetered grace attacks and its main chord share one beat.
     const char *graces = START BAR GRACE "," GRACE "," CHORD END;
     assert(read_text(graces, strlen(graces), 0));

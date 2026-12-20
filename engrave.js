@@ -4,7 +4,7 @@
   function engraver(canvas) {
     const b=document.createElement('canvas');b.width=200;b.height=200;
     const g=b.getContext('2d',{willReadFrequently:true}), out=canvas.getContext('2d');
-    const {pitchOf,accidentalFor,barName}=root.InkScore;
+    const {pitchOf,accidentalFor,barName,beatText,tupletLabel}=root.InkScore;
     let unfolded=false;
     const shiftOf=item=>unfolded?0:(item?.octaves||0);
     const middle=sign=>sign==='G'?34:22;
@@ -81,27 +81,43 @@
       g.save();g.beginPath();g.arc(x,y,9,0,Math.PI*2);g.lineWidth=1.65;
       if(dashed)g.setLineDash([2.6,3]);g.stroke();g.restore();
     }
-    function rest(x,y,d,full) {
-      if(full||d>=2)g.fillRect(x-5,y-(full||d>=4?8:4),10,4);
+    const flags=item=>Math.max(0,Math.round(-Math.log2(item.base??item.d??1)));
+    const stemLength=item=>22+5*Math.max(0,flags(item)-2);
+    function dots(x,y,n){
+      for(let i=0;i<n;i++)dot(x+9+i*5,y,1.55);
+    }
+    function rest(x,y,item) {
+      const d=item.base??item.d,full=item.fullRest;
+      if(item.type===null){
+        g.save();g.fillStyle='white';g.fillRect(x-6,y-7,12,14);g.restore();
+        text('休',x,y,11,'sans-serif',600,'center');
+      } else if(!full && d>=8) {
+        g.fillRect(x-2,y-8,4,d===8?8:16);
+        if(d>=32)g.fillRect(x+4,y-8,4,16);
+      } else if(full||d>=2)g.fillRect(x-5,y-(full||d>=4?8:4),10,4);
       else if(d>=1){
         g.beginPath();g.moveTo(x-3,y-10);g.lineTo(x+2,y-4);g.lineTo(x-2,y+1);g.lineTo(x+3,y+6);
         g.bezierCurveTo(x-4,y+2,x-5,y+5,x-1,y+10);g.lineWidth=2.4;g.stroke();
       } else {
-        dot(x-3,y-4,2);line(x-3,y-3,x+4,y-6);line(x+4,y-6,x-1,y+8,1.9);
-        if(d<.5){dot(x-5,y+1,2);line(x-5,y+2,x+2,y-1);}
+        const n=flags(item),first=y-6-(n-1)*3;
+        line(x+4,first,x-1-(n-1)*2,first+14+(n-1)*6,1.9);
+        for(let i=0;i<n;i++){
+          const a=x+4-i*2,b=first+i*6;
+          dot(a-7,b+2,2.1);line(a-7,b+3,a,b,1.6);
+        }
       }
-      if(!full && [3,1.5,.75,.375].includes(d))dot(x+8,y-3);
+      if(!full)dots(x,y-4,item.dots);
     }
     const stemDown=(item,center)=>item.stem==='down'||(item.stem!=='up' && center<=0);
     function group(x,mid,sign,item,focus,plain=false,fifths=0,inMeasure=false){
-      if(item?.rest){rest(x,mid+(item.restY||0),item.d,item.fullRest);return;}
+      if(item?.rest){rest(x,mid+(item.restY||0),item);return;}
       if(!item?.pitches?.length)return;
       const pitches=item.pitches.slice().sort((a,b)=>a.step-b.step);
       const bottom=yFor(mid,sign,pitches[0].step),top=yFor(mid,sign,pitches.at(-1).step);
       const down=stemDown(item,(top+bottom)/2-mid);
       if(down)pitches.reverse();
       let previous=-999, flip=false,marked=null;
-      const d=item.grace ? .5 : (item.d||1);
+      const d=item.base??item.d??1;
       for(const p of pitches){
         const y=yFor(mid,sign,p.step);
         const adj=Math.abs(p.step-previous)===1;
@@ -111,6 +127,11 @@
         const acc=accidentalFor(p,fifths,inMeasure);
         if(acc!==null)accidental(Math.min(x,cx)-10,y,acc);
         head(cx,y,!plain && d>=2);
+        if(!plain && d>=8) {
+          for(const side of [-1,1])line(cx+side*6,y-5,cx+side*6,y+5,1.6);
+          if(d>=16)line(cx+6,y+4,cx+6,y+17,1.6);
+          if(d>=32)line(cx-6,y+4,cx-6,y+17,1.6);
+        }
         if(!plain && (p.held||p.tieStart)) {
           const side=down?-1:1;
           for(const dir of [-1,1]){
@@ -120,15 +141,16 @@
             g.lineWidth=1.3;g.stroke();
           }
         }
-        if(!plain && [3,1.5,.75,.375].includes(d))dot(cx+9,y-((y-mid)%8===0?4:0));
+        if(!plain)dots(cx,y-((y-mid)%8===0?4:0),item.dots);
         if(p.n===focus)marked={x:cx,y};
       }
       if(!plain && d<4 && item.stem!=='none'){
-        const sx=x+(down?-4:4), a=down?top:bottom, end=down?bottom+22:top-22;
+        const sx=x+(down?-4:4), a=down?top:bottom;
+        const end=item.beamEnd??(down?bottom+stemLength(item):top-stemLength(item));
         line(sx,a,sx,end,1.5);
         const dir=down?-1:1;
-        if(item.grace)line(sx-6,end+dir*11+4,sx+6,end+dir*11-4,1.6);
-        for(let i=0;i<(d<.5?2:d<1?1:0);i++){
+        if(item.slash)line(sx-6,end+dir*11+4,sx+6,end+dir*11-4,1.6);
+        for(let i=0;item.beamEnd==null && i<flags(item);i++){
           const t=end+dir*i*5;
           g.beginPath();g.moveTo(sx,t);g.bezierCurveTo(sx+2,t+dir*6,sx+10,t+dir*6,sx+6,t+dir*14);
           g.quadraticCurveTo(sx+8,t+dir*8,sx,t+dir*5);g.fill();
@@ -166,13 +188,17 @@
         if(attacksOnly && !pitches.length && (source || !item.rest))continue;
         const values=new Map();
         for(const p of pitches){
-          const d=p.writtenDuration??item.d;
+          const printed='writtenDuration' in p?p:item;
+          const d=printed.type===null?null:printed.writtenDuration??item.d;
           if(!values.has(d))values.set(d,[]);
           values.get(d).push(p);
         }
-        if(item.rest)values.set(item.d,[]);
+        if(item.rest)values.set(item.writtenDuration??item.d,[]);
         for(const [d,heads] of values){
-          const g=shifted({...item,d,pitches:heads,stem:heads[0]?.stem||item.stem},octaves);
+          const printed=heads[0] && 'base' in heads[0]?heads[0]:item;
+          const base=printed.type===null?1:printed.base??d,dots=printed.dots??0;
+          const g=shifted({...item,d,type:printed.type,base,dots,pitches:heads,stem:heads[0]?.stem||item.stem},octaves);
+          if(printed.type===null && !item.rest)g.stem='none';
           if(part.voices?.length>1 && !g.stem)g.stem=part.voices.indexOf(g.voice)%2?'down':'up';
           items.push(g);
         }
@@ -183,7 +209,7 @@
           if(item.rest) {
             item.restY=item.stem==='down' ? Math.max(16,...ys.map(y=>y+16)) : Math.min(-16,...ys.map(y=>y-16));
           } else if(items.some(other=>other!==item && item.pitches.some(p=>other.pitches.some(q=>
-            Math.abs(p.step-q.step)===1 || (p.step===q.step && (p.n!==q.n || (item.d>=2)!==(other.d>=2))))))){
+            Math.abs(p.step-q.step)===1 || (p.step===q.step && (p.n!==q.n || (item.base>=2)!==(other.base>=2))))))){
             // Opposing stems can share a unison head, but seconds and
             // different head shapes need space on either side of the beat.
             item.dx=item.stem==='down'?-5:5;
@@ -209,9 +235,118 @@
       g.fillRect(b,edge,1,above?7:-7);
       g.restore();
     }
+    // Only connect beams actually specified in the file. A fragment that has
+    // just one visible head (e.g. in the guide) keeps its individual flags.
+    const beam=(item,number)=>item.beams?.find(b=>b.number===number)?.type;
+    function prepareBeams(sign,columns) {
+      const groups=[],open=new Map();
+      for(const {x,items} of columns)for(const item of items) {
+        const {voice,stem,pitches}=item,primary=beam(item,1);
+        if(!primary || !flags(item) || !pitches.length || stem==='none'){
+          open.delete(voice);continue;
+        }
+        if(primary==='begin'||!open.has(voice)){
+          const group=[];groups.push(group);open.set(voice,group);
+        }
+        const ys=pitches.map(p=>yFor(0,sign,p.step));
+        open.get(voice).push({x,item,top:Math.min(...ys),bottom:Math.max(...ys)});
+        if(primary==='end')open.delete(voice);
+      }
+      return groups.filter(group=>{
+        if(group.length<2)return false;
+        const stems=new Set(group.map(v=>v.item.stem).filter(Boolean));
+        if(stems.size>1)return false;
+        const down=stems.size?stems.has('down'):group.reduce((y,p)=>y+p.top+p.bottom,0)<=0;
+        const edge=p=>down?p.bottom:p.top;
+        const incline=Math.max(-6,Math.min(6,(edge(group.at(-1))-edge(group[0]))/2));
+        const slope=p=>incline*(p.x-group[0].x)/(group.at(-1).x-group[0].x||1);
+        const targets=group.map(p=>edge(p)+(down?1:-1)*stemLength(p.item)-slope(p));
+        const end=down?Math.max(...targets):Math.min(...targets);
+        for(const p of group){
+          p.item.stem=down?'down':'up';
+          p.item.beamEnd=end+slope(p);
+          p.item.beamGroup=group;
+        }
+        return true;
+      });
+    }
+    function drawBeams(groups,row) {
+      // A fractional-width canvas stroke can cover four rows after the
+      // one-bit threshold. If a staff line fills the last gap, two beams
+      // become a single bar. Use integral strips and leave two clear rows.
+      const spacing=Math.max(3,Math.round(5*row.scale)),thickness=spacing-2;
+      function band(x1,y1,x2,y2) {
+        const a=Math.round(x1),b=Math.round(x2);
+        for(let x=Math.min(a,b);x<=Math.max(a,b);x++){
+          const y=y1+(y2-y1)*(x-a)/(b-a||1);
+          g.fillRect(x,Math.round(y-thickness/2),1,thickness);
+        }
+      }
+      for(const group of groups) {
+        const dir=group[0].item.stem==='down'?-1:1;
+        const x=p=>p.x+((p.item.dx||0)+4*dir)*row.scale;
+        const y=(p,level)=>row.mid+p.item.beamEnd*row.scale+dir*(level-1)*spacing;
+        for(const [i,p] of group.entries())for(let level=1;level<=flags(p.item);level++){
+          const type=beam(p.item,level),next=group[i+1];
+          if(next && (type==='begin'||type==='continue') &&
+             ['continue','end'].includes(beam(next.item,level))) {
+            band(x(p),y(p,level),x(next),y(next,level));
+          } else if(level>1 && (type==='forward hook'||type==='backward hook'||
+                    (!next && type==='begin')||(!i && type==='end')||!type)) {
+            const side=next && (type==='forward hook'||!i)?1:-1;
+            band(x(p),y(p,level),x(p)+side*7*row.scale,y(p,level));
+          }
+        }
+      }
+    }
+    // Retain placement, label visibility and explicit brackets, including
+    // independent tuplets with the same MusicXML number in separate voices.
+    function tupletRows(columns,top,bottom,paint,staffHeight) {
+      const spans=new Map(),rows={above:[],below:[]};
+      for(const {x,items} of columns)for(const item of items)for(const t of item.tuplets||[]){
+        if(!spans.has(t.id))spans.set(t.id,{...t,start:x,first:item,beamed:!!item.beamGroup});
+        const span=spans.get(t.id);
+        span.end=x;
+        span.beamed &&= item.beamGroup===span.first.beamGroup;
+      }
+      // Shorter inner brackets sit nearer the staff.
+      const sorted=[...spans.values()].sort((a,b)=>(a.end-a.start)-(b.end-b.start));
+      for(const s of sorted) {
+        const {start,end,first,show}=s;
+        const bracket=end>start && (s.bracket==='yes'||(!s.bracket && !s.beamed));
+        if(!bracket && show==='none')continue;
+        const label=show==='none'?'':show==='both'?s.actual+':'+s.normal:String(s.actual);
+        const center=(start+end)/2,half=label.length*3.6+3;
+        const above=s.placement?s.placement==='above':first.stem!=='down';
+        const lanes=above?rows.above:rows.below;
+        const left=Math.min(start-5,center-half),right=Math.max(end+5,center+half);
+        let layer=lanes.findIndex(l=>l.every(p=>right<p.left||p.right<left));
+        if(layer<0){layer=lanes.length;lanes.push([]);}
+        lanes[layer].push({left,right,center,label,half,bracket});
+      }
+      const total=rows.above.length+rows.below.length;
+      const height=Math.min(14,(bottom-top)*.45/Math.max(1,total));
+      const inset=Math.max(0,(bottom-top-height*total-staffHeight)/2);
+      if(paint)for(const [placement,lanes] of Object.entries(rows)){
+        const dir=placement==='above'?1:-1;
+        for(const [i,lane] of lanes.entries()){
+          const y=(dir>0?top:bottom)+dir*(inset+(lanes.length-i-.5)*height);
+          for(const {left,right,center,label,half,bracket} of lane){
+            if(label)text(label,center,y+1,Math.min(14,height+1),'Georgia,serif','italic 700','center');
+            if(!bracket)continue;
+            for(const [a,b] of [[left,center-half],[right,center+half]]){
+              line(a,y,a,y+dir*4);
+              if(!label)line(a,y,center,y);
+              else if(Math.abs(a-b)>1)line(a,y,b,y);
+            }
+          }
+        }
+      }
+      return [top+height*rows.above.length,bottom-height*rows.below.length];
+    }
     // Each row may cover several consecutive columns under one dashed line.
     // Reserve the symbol's height in screen pixels before fitting the staff.
-    function fitRow(sign,columns,top,bottom,cap=1) {
+    function fitRow(sign,columns,top,bottom,cap=1,printTuplets=true) {
       let above=28,below=29;
       const runs=[];
       let run;
@@ -221,18 +356,20 @@
           else {run={octaves,start:x,end:x};runs.push(run);}
         } else run=null;
         for(const item of items){
-          if(item?.restY) {
-            above=Math.max(above,12-item.restY);
-            below=Math.max(below,12+item.restY);
+          if(item?.rest) {
+            const radius=12+3*Math.max(0,flags(item)-1);
+            above=Math.max(above,radius-(item.restY||0));
+            below=Math.max(below,radius+(item.restY||0));
           }
           if(!item?.pitches?.length)continue;
           const ys=item.pitches.map(p=>yFor(0,sign,p.step));
           const a=Math.min(...ys),b=Math.max(...ys);
           above=Math.max(above,12-a);below=Math.max(below,b+12);
-          if(item.d<4){
-            if(stemDown(item,a+b))below=Math.max(below,b+24);
-            else above=Math.max(above,24-a);
+          if(item.base<4 && item.stem!=='none'){
+            if(stemDown(item,a+b))below=Math.max(below,2+(item.beamEnd??b+stemLength(item)));
+            else above=Math.max(above,2-(item.beamEnd??a-stemLength(item)));
           }
+          if(item.base>=16)below=Math.max(below,b+19);
         }
       }
       for(const {octaves,start,end} of runs) {
@@ -240,6 +377,7 @@
       }
       if(runs.some(r=>r.octaves>0))top+=16;
       if(runs.some(r=>r.octaves<0))bottom-=16;
+      [top,bottom]=tupletRows(columns,top,bottom,printTuplets,(above+below)*cap);
       const scale=Math.min(cap,(bottom-top-1)/(above+below));
       const mid=Math.round((top+bottom+(above-below)*scale)/2);
       return {mid,scale};
@@ -256,17 +394,21 @@
         const meter=l.first && (!j || l.num!==rows[0].l.num || l.den!==rows[0].l.den || score.grand);
         const width=Math.max(...l.parts.map(p=>keyWidth(p.fifths)));
         const cap=Math.min(1,60/(43+width));
-        const min=Math.round(10+((meter?57:43)+width)*cap),span=176-min;
+        const min=Math.round(10+((meter?57:43)+width)*cap),span=176-min-l.padding.reduce((a,b)=>a+b,0);
+        let extra=0;
         const columns=l.columns.map((at,col)=>{
-          const x=l.columns.length===1?115:Math.round(min+span*col/(l.columns.length-1));
+          const x=l.columns.length===1?115:Math.round(min+extra+span*col/(l.columns.length-1));
+          extra+=l.padding[col];
           return {x,...writtenColumn(part,at)};
         }).filter(col=>col.items.length);
         const top=rows.length===1?28:100*j+4,bottom=rows.length===1?172:100*j+96;
+        const beams=prepareBeams(part.sign,columns);
         const row=fitRow(part.sign,columns,top,bottom,cap);
         positions.push(row);
         if(!score.grand||!j)text((l.pickup?'弱起':l.label)+(l.first?'':'…'),9,top+9,12);
         staff(row.mid,part.sign,meter?l:null,l.index===score.lines.length-1,row.scale,part.fifths);
         for(const {x,items} of columns)drawColumn(x,row,()=>drawVoices(items,part.sign,part.fifths,null,true));
+        drawBeams(beams,row);
       });
       if(score.grand && rows.length===2)g.fillRect(6,positions[0].mid,1,positions[1].mid-positions[0].mid);
       finish('原谱，'+p.lines.map(barName).join('、')+'。'+p.events.map(e=>e.notes.map(root.InkCompare.name).join('+')).join(' '));
@@ -370,7 +512,7 @@
         }
       });
       const notes=keys=>keys.map(n=>root.InkScore.written(current.pitches.find(v=>v.n===n))).join('、');
-      finish(barName(current)+'，第 '+current.beat+' 拍。应弹 '+notes(current.notes)+
+      finish(barName(current)+'，第 '+beatText(current.beat)+' 拍'+tupletLabel(current.tuplet)+'。应弹 '+notes(current.notes)+
         (matched.length?'，已弹对 '+notes(matched):''));
     }
     function partOf(row,change) {
@@ -407,8 +549,9 @@
         return {x,octaves,items:[...voices,actual],voices,actual,highlight:r===target};
       });
       // A shared scale and octave mark keep the performed interval visible.
+      const beams=prepareBeams(sign,pairs);
       const top=fitRow(sign,pairs,20,91);
-      const bottom=fitRow(sign,pairs,117,188);
+      const bottom=fitRow(sign,pairs,117,188,1,false);
       staff(top.mid,sign,null,false,top.scale,st.fifths);
       staff(bottom.mid,sign,null,false,bottom.scale,st.fifths);
       g.fillRect(7,98,186,1);
@@ -430,6 +573,7 @@
           g.beginPath();g.moveTo(x-4,93);g.lineTo(x+4,93);g.lineTo(x,98);g.closePath();g.fill();
         }
       }
+      drawBeams(beams,top);
       finish('上行是原谱，下行是实弹。'+desc);
     }
     return {guide,practice,review,setUnfolded(value){unfolded=!!value;}};

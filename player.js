@@ -2,8 +2,8 @@
   'use strict';
   const root=document.getElementById('ink-score');
   const el=Object.fromEntries(Array.from(root.querySelectorAll('[data-id]'),v=>[v.dataset.id,v]));
-  const {name,align,readMidi}=globalThis.InkCompare;
-  const {demo,readFile,written,exportCard,cardFilename,barName,barCount}=globalThis.InkScore;
+  const {name,align,readMidi,chordWindow}=globalThis.InkCompare;
+  const {demo,readFile,written,exportCard,cardFilename,barName,barCount,beatText,tupletLabel,valueLabel}=globalThis.InkScore;
   const {Guide,Take,forBars,problemBars,range}=globalThis.InkPractice;
   const draw=globalThis.InkEngraver(el.paper);
   const kinds={wrong:'错音',miss:'漏音',extra:'多音',early:'抢拍',late:'拖拍'};
@@ -21,7 +21,8 @@
   const finished=()=>stepping() && !state.guide.current;
   const recording=()=>state.mode==='flow' && state.take.keys.length>0;
   const timing=()=>state.mode==='flow' && el.timing.checked;
-  const locationOf=e=>barName(e)+' · 第 '+Number(e.beat.toFixed(2))+' 拍'+(e.grace?'前的倚音':'');
+  const locationOf=e=>barName(e)+' · 第 '+beatText(e.beat)+' 拍'+(e.grace?'前的倚音':'')+
+    (e.tuplet?' · '+tupletLabel(e.tuplet):'');
   const spell=(event,n)=> {
     const p=event.pitches.find(p=>p.n===n);
     return p?written(p):name(n);
@@ -40,7 +41,7 @@
     state.events=drill?forBars(state.score,state.review.bars):state.selection.events;
     state.page=0;
     state.guide=new Guide(state.events);
-    state.take=new Take();
+    state.take=new Take(chordWindow(state.events,bpm()));
     ensureVisible();
     render();
   }
@@ -80,15 +81,20 @@
   // For the two-hand demo the keyboard includes the bass register.
   const narrow=matchMedia('(max-width: 700px)');
   const span=()=>state.score.grand&&!narrow.matches?3:2;
-  const base=()=>Math.max(21,12*(state.octave+1));
-  const visible=n=>n>=base() && n<=base()+span()*12;
+  const base=(octave=state.octave)=>Math.max(21,12*(octave+1));
   function ensureVisible() {
     state.octave=Math.min(state.octave,8-span());
     if (!stepping() || !el.highlight.checked) return;
     const needed=state.guide.pending;
-    if (needed.length && !needed.some(visible)) {
-      state.octave=Math.min(8-span(),Math.max(0,Math.floor(needed[0]/12)-1));
-    }
+    const fits=(octave,n)=>n>=base(octave) && n<=base(octave)+span()*12;
+    if(needed.every(n=>fits(state.octave,n)))return;
+    // Move as little as possible when a high melody is followed by a
+    // two-hand attack. Reveal the bass as well whenever both can fit.
+    const octaves=Array.from({length:9-span()},(_,i)=>i)
+      .sort((a,b)=>Math.abs(a-state.octave)-Math.abs(b-state.octave));
+    const all=octaves.find(o=>needed.every(n=>fits(o,n)));
+    if(all!==undefined)state.octave=all;
+    else if(!needed.some(n=>fits(state.octave,n)))state.octave=octaves.find(o=>fits(o,needed[0]))??state.octave;
   }
   function keyboard() {
     const first=base(),last=first+span()*12;
@@ -155,8 +161,8 @@
     } else if (state.drill) {
       el.hint.textContent='只练有差异的 '+state.review.bars.length+' 个小节，弹对后自动前进。';
     } else {
-      el.hint.textContent=pending.length>1?'这组音可以分开按，全部弹对后自动前进。':
-        '弹对后自动进入下一组，弹错时停在当前音。';
+      el.hint.textContent=(e.value?valueLabel(e.value)+'。':'')+(pending.length>1?
+        '这组音可以分开按，全部弹对后自动前进。':'弹对后自动进入下一组，弹错时停在当前音。');
     }
     draw.guide(state.score,g);
   }
@@ -321,6 +327,12 @@
     }
   }
 
+  function sound(e,ms) {
+    // One physical key can be written in several voices. Keep the longest
+    // sounding value and include any tied continuation in the preview.
+    return [e.notes,ms,e.notes.map(n=>e.grace?Math.min(70,beatMs()/8):
+      beatMs()*Math.max(...e.pitches.filter(p=>p.n===n).map(p=>p.sustain)))];
+  }
   function playScore() {
     let time=0;
     const events=state.events.map((e,i,all)=>{
@@ -328,7 +340,7 @@
         const prev=all[i-1];
         time+=state.drill&&e.bar>prev.bar+1?2:e.time-prev.time;
       }
-      return [e.notes,time*beatMs()];
+      return sound(e,time*beatMs());
     });
     audio.play(events,el.play);
   }
@@ -337,8 +349,12 @@
     const focus=result.issues[selected]?.index??0;
     const clip=result.rows.slice(Math.max(0,focus-2),focus+3);
     const src=clip.filter(r=>r.a),got=clip.filter(r=>r.b);
-    const original=src.map(r=>[r.a.notes,(r.a.time-src[0].a.time)*beatMs()]);
+    const original=src.map(r=>sound(r.a,(r.a.time-src[0].a.time)*beatMs()));
+    // Leave a pause before the performance, even if the excerpt starts
+    // with a bass note tied across several measures.
     const offset=(original.at(-1)?.[1]||0)+1250;
+    for(const [,ms,lengths] of original)for(let i=0;i<lengths.length;i++)
+      lengths[i]=Math.min(lengths[i],offset-ms-500);
     const both=original.concat(got.map(r=>[r.b.notes,offset+Math.min(9000,r.b.ms-got[0].b.ms)]));
     audio.play(both,el.hear);
   }
@@ -360,7 +376,11 @@
   el.version.onchange=()=>loadScore(demo(el.version.value==='grand'),true);
   el.example.onclick=()=>loadScore(demo(),true);
   el.timing.onchange=renderRecord;
-  el.bpm.onchange=()=>{el.bpm.value=bpm();renderRecord();};
+  el.bpm.onchange=()=>{
+    el.bpm.value=bpm();
+    if(!recording())state.take.windowMs=chordWindow(state.events,bpm());
+    renderRecord();
+  };
   el.prev.onclick=()=>{state.page--;renderPage();};
   el.next.onclick=()=>{state.page++;renderPage();};
   el.clear.onclick=el.repeat.onclick=()=>start('step',state.drill);
@@ -413,7 +433,7 @@
     try {
       if (file.size>8e6) throw Error('请选择小于 8 MB 的乐谱或演奏文件。');
       const data=new Uint8Array(await file.arrayBuffer());
-      const value=isScore?await readFile(data,file.name.replace(/[.][^.]*$/,'')):readMidi(data);
+      const value=isScore?await readFile(data,file.name.replace(/[.][^.]*$/,'')):readMidi(data,state.score.events);
       if (id!==loadId || recording()) return;
       if (isScore) loadScore(value,false);
       else compare(value,'MIDI 演奏',true);

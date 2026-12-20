@@ -19,6 +19,7 @@ typedef struct {
 struct flow {
     flow_summary_t summary;
     uint32_t capacity, maximum, last_ms;
+    uint8_t window_ms;
     onset_t *played;
     flow_issue_t *issues;
     score_step_t steps[];
@@ -43,6 +44,43 @@ void flow_free(flow_t *f)
     free(f);
 }
 
+// Same rule as compare.js. A 32nd at 120 BPM is only 62.5 ms long.
+// Beat positions are already in the original meter, including tuplets.
+static uint8_t chord_window(const lesson_t *lesson)
+{
+    uint8_t window = CHORD_WINDOW_MS;
+    const uint16_t bpm = lesson->score.bpm;
+    if (!bpm) return window;
+    const score_step_t *prev = NULL;
+    unsigned graces = 0;
+    for (unsigned i = 0; i < lesson->score.groups; ++i) {
+        const score_step_t *s = &lesson->steps[i];
+        if (s->grace) {
+            ++graces;
+            continue;
+        }
+        float gap = 0;
+        if (prev && prev->unit && s->unit) {
+            if (prev->measure == s->measure) {
+                gap = (s->beat - prev->beat) * 4 / s->unit;
+            } else if (prev->measure + 1 == s->measure || (!prev->measure && s->measure == 2)) {
+                gap = (prev->beats + 1 - prev->beat) * 4 / prev->unit + (s->beat - 1) * 4 / s->unit;
+            }
+        }
+        if (graces) {
+            // Place unmeasured grace attacks just before their anchor, as
+            // in score.js. They still need individual Note On messages.
+            gap /= graces + 1;
+            if (gap <= 0 || gap > 0.125f) gap = 0.125f;
+        }
+        const float ms = gap * 40000 / bpm;
+        if (ms > 0 && ms < window) window = (uint8_t)(ms + 0.5f);
+        graces = 0;
+        prev = s;
+    }
+    return window;
+}
+
 flow_status_t flow_begin(const lesson_t *lesson, flow_t **out)
 {
     *out = NULL;
@@ -52,7 +90,8 @@ flow_status_t flow_begin(const lesson_t *lesson, flow_t **out)
     if (m > FLOW_MAX_GROUPS || (m+1)*(m+1) > FLOW_MAX_CELLS) return FLOW_TOO_LONG;
     flow_t *f = resize(NULL, sizeof(*f) + m * sizeof(score_step_t));
     if (!f) return FLOW_MEMORY;
-    *f = (flow_t){.summary.expected = m, .maximum = FLOW_MAX_CELLS / (m+1) - 1};
+    *f = (flow_t){.summary.expected = m, .maximum = FLOW_MAX_CELLS / (m+1) - 1,
+                  .window_ms = chord_window(lesson)};
     if (f->maximum > FLOW_MAX_GROUPS) f->maximum = FLOW_MAX_GROUPS;
     memcpy(f->steps, lesson->steps, m * sizeof(score_step_t));
     *out = f;
@@ -72,7 +111,7 @@ flow_status_t flow_press(flow_t *f, uint8_t pitch, uint32_t ms)
     if (n && (int32_t)(ms - f->last_ms) < 0) ms = f->last_ms;
     f->last_ms = ms;
     onset_t *last = n ? &f->played[n-1] : NULL;
-    if (!last || ms - last->ms > CHORD_WINDOW_MS || contains(last, pitch)) {
+    if (!last || ms - last->ms > f->window_ms || contains(last, pitch)) {
         if (n >= f->maximum) return FLOW_TOO_LONG;
         if (n == f->capacity) {
             unsigned capacity = n ? n*2 : f->summary.expected + 16u;

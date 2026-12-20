@@ -124,6 +124,62 @@ static void chords(void)
     free(song);
 }
 
+static void fast_notes(void)
+{
+    lesson_t *song = piece(3);
+    song->score.bpm = 120;
+    song->steps[0]=(score_step_t){.measure=1,.beat=1,.beats=4,.unit=4,.count=2,.notes={48,60},.upper=2};
+    song->steps[1]=(score_step_t){.measure=1,.beat=1.125f,.beats=4,.unit=4,.count=1,.notes={62},.upper=1};
+    song->steps[2]=(score_step_t){.measure=1,.beat=1.25f,.beats=4,.unit=4,.count=1,.notes={64},.upper=1};
+    flow_t *f;
+    assert(flow_begin(song,&f)==FLOW_OK);
+    assert(flow_press(f,48,0)==FLOW_OK && flow_press(f,60,42)==FLOW_OK);
+    assert(flow_press(f,62,63)==FLOW_OK && flow_press(f,64,125)==FLOW_OK);
+    assert(flow_compare(f)==FLOW_OK);
+    flow_view_t v=flow_view(f,0);
+    assert(!v.has_issue && v.summary.played==3);
+    flow_free(f);
+
+    // Only a pickup and the following downbeat. There is no within-bar
+    // pair from which the short window could otherwise be deduced.
+    song->score.groups=2;
+    song->steps[0].measure=0;
+    song->steps[0].beat=6.75f;
+    song->steps[0].beats=6;
+    song->steps[0].unit=8;
+    song->steps[1].beat=1;
+    assert(flow_begin(song,&f)==FLOW_OK);
+    assert(flow_press(f,60,0)==FLOW_OK && flow_press(f,48,12)==FLOW_OK);
+    assert(flow_press(f,62,62)==FLOW_OK && flow_compare(f)==FLOW_OK);
+    assert(!flow_view(f,0).has_issue && flow_view(f,0).summary.played==2);
+    flow_free(f);
+
+    // A 16th triplet in 6/8 at 160 BPM is another 62.5 ms interval.
+    song->score.bpm=160;
+    song->steps[0].beat=1;
+    song->steps[0].measure=1;
+    song->steps[1].beat=4.0f/3;
+    song->steps[1].beats=6;
+    song->steps[1].unit=8;
+    for(int i=0;i<2;i++){
+        song->steps[i].actual=3;
+        song->steps[i].normal=2;
+    }
+    assert(flow_begin(song,&f)==FLOW_OK);
+    assert(flow_press(f,60,0)==FLOW_OK && flow_press(f,48,14)==FLOW_OK);
+    assert(flow_press(f,63,62)==FLOW_OK && flow_compare(f)==FLOW_OK);
+    v=flow_view(f,0);
+    assert(v.summary.wrong==1 && v.summary.played==2 && v.beat==4.0f/3);
+    issue(f,0,1,0,62,63);
+    guide_t drill;
+    assert(guide_measure(&drill,song,1) && drill.view.target.actual==3);
+    assert(guide_press(&drill,48) && guide_press(&drill,60));
+    assert(drill.view.target.normal==2 && guide_press(&drill,62));
+    assert(drill.view.index==2);
+    flow_free(f);
+    free(song);
+}
+
 static void limits(void)
 {
     flow_t *f;
@@ -245,6 +301,7 @@ int main(int argc, char **argv)
     pickup_and_drill();
     grace_and_drill();
     chords();
+    fast_notes();
     limits();
     take_and_drill();
     puts("Continuous recording, edit alignment and measure drill tests passed");

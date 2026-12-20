@@ -192,4 +192,28 @@ device.press(69,1200);
 assert.equal(state().mode,'finished');
 tap(29);
 assert.equal(state().mode,'issue');
+// At 120 BPM the 32nds in the second beat arrive inside 68 ms.
+const fast = Buffer.from(JSON.stringify({version:1,title:'Triplets',bpm:120,measures:[
+  {number:1,time:[4,4],events:[
+    {beat:1,right:[60],left:[48],tuplet:[3,2]},
+    {beat:1+1/3,right:[62],left:[],tuplet:[3,2]},
+    {beat:1+2/3,right:[64],left:[],tuplet:[3,2]},
+    {beat:2,right:[65],left:[53],value:[32,0,1]},
+    {beat:2.125,right:[67],left:[],value:[32,0,0]},{beat:2.25,right:[69],left:[],value:[4,2,0]}
+  ]}
+]}));
+new Uint8Array(device.memory.buffer,device.input(),fast.length).set(fast);
+assert.equal(device.load(3,fast.length),1);
+tap(169);
+for(const [n,ms] of [[60,0],[48,20],[63,167],[64,333],[65,500],[53,512],[67,563],[69,625]])device.press(n,ms);
+tap(161);
+assert.equal(state().changes,1);
+tap(154);
+assert.equal(state().group,1);
+assert.equal(state().want,62);
+assert.equal(state().got,63);
+tap(96);
+assert.equal(state().total,6);
+for(const n of [48,60,62,64,53,65,67,69])device.press(n,1000);
+assert.equal(state().mode,'finished');
 console.log('Embedded firmware preview ' + assets.version + ' passed');

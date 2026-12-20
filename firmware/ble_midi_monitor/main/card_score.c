@@ -159,10 +159,11 @@ static void add_pitch(score_step_t *step, uint8_t pitch, bool upper)
     if (upper) step->upper |= bit;
 }
 
-static bool pitches(reader_t *r, score_step_t *step, bool upper)
+static bool pitches(reader_t *r, score_step_t *step, bool upper, unsigned *staves)
 {
     if (!take(r, '[')) return false;
     if (take(r, ']')) return true;
+    *staves |= upper ? 1u : 2u;
     unsigned count = 0;
     do {
         int pitch = integer(r, 21, 108);
@@ -216,7 +217,8 @@ static bool flag(reader_t *r)
 
 static bool events(reader_t *r, card_score_t *out, double *first_beat, double *last_beat)
 {
-    static const char *const keys[] = {"beat", "right", "left", "grace", "spell", "octaves", "courtesy", NULL};
+    static const char *const keys[] = {"beat", "right", "left", "grace", "spell", "octaves", "courtesy",
+                                       "tuplet", "value", NULL};
     if (!take(r, '[')) return false;
     if (take(r, ']')) return true; // a measure of rests
     double previous = 0;
@@ -226,6 +228,7 @@ static bool events(reader_t *r, card_score_t *out, double *first_beat, double *l
         if (++count > 256 || !take(r, '{')) return false;
         unsigned seen = 0;
         double beat = 0;
+        unsigned staves = 0;
         char spell[STEP_NOTES+1];
         score_step_t step = {0};
         do {
@@ -248,13 +251,33 @@ static bool events(reader_t *r, card_score_t *out, double *first_beat, double *l
                 int bits = integer(r, 1, (1 << STEP_NOTES)-1);
                 if (bits < 0) return false;
                 step.courtesy = bits;
-            } else if (!pitches(r, &step, k == 1)) {
+            } else if (k == 7) {
+                if (!take(r, '[')) return false;
+                int actual = integer(r, 1, 255);
+                if (actual < 0 || !take(r, ',')) return false;
+                int normal = integer(r, 1, 255);
+                if (normal < 0 || !take(r, ']')) return false;
+                step.actual = actual;
+                step.normal = normal;
+            } else if (k == 8) {
+                if (!take(r, '[')) return false;
+                int unit = integer(r, 1, 1024);
+                if (unit < 0 || (unit & (unit-1)) || !take(r, ',')) return false;
+                int dots = integer(r, 0, 4);
+                if (dots < 0 || (unit < 32 && dots < 2) || !take(r, ',')) return false;
+                int staff = integer(r, 0, 2);
+                if (staff < 0 || !take(r, ']')) return false;
+                step.value = unit;
+                step.dots = dots;
+                step.value_staff = staff;
+            } else if (!pitches(r, &step, k == 1, &staves)) {
                 return false;
             }
         } while (take(r, ','));
         if ((seen & 7u) != 7u || !step.count || !take(r, '}')) return false;
         if ((seen & (1u << 4)) && !spell_pitches(&step, spell)) return false;
         if (step.courtesy >> step.count) return false;
+        if (step.value_staff && staves != 3) return false;
         if (awaiting_main ? beat != previous : beat <= previous) return false;
         if (count == 1) *first_beat = beat;
         previous = beat;
@@ -278,7 +301,7 @@ static bool measures(reader_t *r, card_score_t *out)
         if (++out->measures > 1500 || !take(r, '{')) return false;
         unsigned seen = 0;
         uint32_t first = out->groups;
-        int number = -1, beats = 0;
+        int number = -1, beats = 0, den = 0;
         bool pickup = false;
         double first_beat = 0, last_beat = 0;
         uint8_t clefs = 0;
@@ -293,7 +316,7 @@ static bool measures(reader_t *r, card_score_t *out)
                 if (!take(r, '[')) return false;
                 beats = integer(r, 1, 32);
                 if (beats < 0 || !take(r, ',')) return false;
-                int den = integer(r, 1, 32);
+                den = integer(r, 1, 32);
                 if (den < 0 || (den & (den - 1)) || !take(r, ']')) return false;
                 break;
             }
@@ -329,6 +352,8 @@ static bool measures(reader_t *r, card_score_t *out)
         // Measure fields can follow the events in a JSON object.
         if (r->steps) for (uint32_t i = first; i < out->groups; ++i) {
             r->steps[i].measure = pickup ? 0 : number;
+            r->steps[i].beats = beats;
+            r->steps[i].unit = den;
             r->steps[i].clefs = clefs;
             memcpy(r->steps[i].fifths, fifths, sizeof fifths);
         }

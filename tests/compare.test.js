@@ -1,5 +1,5 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {align,groupPlayed,readMidi}=require('../compare.js');
+const {align,groupPlayed,chordWindow,readMidi}=require('../compare.js');
 const {demo}=require('../score.js');
 const song=demo(), melody=song.pages[0].events;
 const take=pitches=>pitches.map((n,j)=>({notes:Array.isArray(n)?n:[n],ms:j*750}));
@@ -32,6 +32,33 @@ test('chords, repeats and partial omissions',()=>{
  assert.deepEqual(edits(score,take([[60,67],[62,65,69]])),[['miss',64,undefined],['extra',undefined,69]]);
  assert.deepEqual(edits(score,take([[60,65,67],[62,65]])),[['wrong',64,65]]);
  assert.deepEqual(readMidi(file('hands.mid')).map(v=>v.notes),[[48,60,64],[62],[43,66],[67]]);
+});
+test('MIDI retains 32nds and simultaneous bass at 120 BPM, without quantizing the clock',()=>{
+ const events=[{time:0,notes:[48,60]},{time:.125,notes:[62]},{time:.25,notes:[64]}];
+ assert.equal(chordWindow(events,120),42);
+ assert.equal(chordWindow(events,60),68);
+ assert.equal(chordWindow([{time:0},{time:1/6}],120),56);
+ assert.equal(chordWindow([{time:0},{time:1/3}],120),68);
+ assert.equal(chordWindow([],120),68);
+ // PPQ 480, delta times 0, 0, 60, 60. No tempo event means 120 BPM.
+ const data=Buffer.from('4d546864000000060000000101e04d54726b0000001100903050003c503c3e503c405000ff2f00','hex');
+ const played=readMidi(data,events);
+ assert.deepEqual(played.map(e=>e.ms),[0,62.5,125]);
+ assert.deepEqual(played.map(e=>e.notes),events.map(e=>e.notes));
+ assert.deepEqual(align(events,played,{bpm:120}).issues,[]);
+});
+test('two-bar examples keep triplets, quintuplets, 32nds and a double dot in the same clock',()=>{
+ const beats=[0,1/3,2/3,1,1.2,1.4,1.6,1.8,2,2.125,2.25,2.375,2.5,3,
+    4,5,5.75,6,6+1/6,6+2/6,6.5,6+4/6,6+5/6,7];
+ const right=[60,62,64,65,67,69,67,65,64,65,67,69,67,72,72,null,74,76,74,72,71,69,67,60];
+ const score=beats.map((time,i)=>({time,notes:[
+   ...(Number.isInteger(time)?[[48,53,55,48][time%4]]:[]),...(right[i]?[right[i]]:[])
+ ]}));
+ const ok=readMidi(file('tuplets.mid'),score);
+ assert.deepEqual(align(score,ok,{bpm:120}).issues,[]);
+ const wrong=readMidi(file('tuplets-wrong.mid'),score);
+ assert.deepEqual(edits(score,wrong),[['wrong',62,63]]);
+ assert.equal(align(score,wrong,{bpm:120}).issues[0].row.anchor.time,1/3);
 });
 test('tempo check is opt-in and anchored to the first aligned onset',()=>{
  const live=take(melody.map(e=>e.notes));live.forEach(e=>e.ms+=890);

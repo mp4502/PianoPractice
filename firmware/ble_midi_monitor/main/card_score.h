@@ -19,6 +19,10 @@ typedef struct {
     int8_t fifths[2], octaves[2]; // upper, lower
     bool planned; // source octave marks for this attack, including explicit zero
     uint16_t courtesy; // repeat a source accidental already implied by the key
+    uint8_t beats, unit; // beats per bar and denominator for the recording clock
+    uint8_t actual, normal; // optional tuplet hint, not a multiplier on beat
+    uint16_t value; // optional written note denominator, e.g. 32 for a 32nd
+    uint8_t dots, value_staff; // 0 for the whole attack, 1 upper, 2 lower
 } score_step_t;
 
 typedef struct {

@@ -29,16 +29,33 @@
   el('version').textContent = assets.version;
 
   const barName = bar => InkScore.barName({label:bar,pickup:bar===0});
+  const whereText = step => barName(step.bar)+'，第 '+InkScore.beatText(step.beat)+' 拍'+
+    (step.tuplet ? ' · '+InkScore.tupletLabel(step.tuplet) : '')+
+    (step.value ? ' · '+InkScore.valueLabel(step.value) : '');
 
   function install(slot, data) {
     if (data.length > 512*1024) throw Error('转换后的曲谱超过 512 KiB，请先分段。');
     const doc = JSON.parse(decode.decode(data));
     new Uint8Array(device.memory.buffer, device.input(), data.length).set(data);
     if (!device.load(slot, data.length)) throw Error('固件无法读取这份曲谱，请用谱架重新导出。');
-    const steps = doc.measures.flatMap(m => m.events.map(e => ({
-      bar:m.pickup ? 0 : m.number, beat:e.beat, grace:!!e.grace, spell:e.spell, notes: InkCompare.sorted([...e.left, ...e.right])
-    })));
-    songs[slot] = {title:doc.title, bpm:doc.bpm, measures:doc.measures.length, pickup:doc.measures[0].pickup, steps};
+    const steps = [];
+    let clock = 0;
+    for (const m of doc.measures) {
+      const unit = 4/m.time[1];
+      for (const e of m.events) {
+        const time = clock+(e.beat-1)*unit;
+        steps.push({bar:m.pickup ? 0 : m.number, time, beat:e.beat, tuplet:e.tuplet, value:e.value, grace:!!e.grace,
+          spell:e.spell, notes:InkCompare.sorted([...e.left, ...e.right])});
+        if (e.grace) continue;
+        let first = steps.length-1;
+        while (first && steps[first-1].grace && steps[first-1].time===time) first--;
+        const gap = Math.min(.125, (time-(steps[first-1]?.time??-Infinity))/(steps.length-first));
+        for (let i=first; i<steps.length-1; i++) steps[i].time -= gap*(steps.length-1-i);
+      }
+      clock += m.time[0]*unit;
+    }
+    const windowMs = InkCompare.chordWindow(steps,doc.bpm);
+    songs[slot] = {title:doc.title, bpm:doc.bpm, measures:doc.measures.length, pickup:doc.measures[0].pickup, steps, windowMs};
     const option = new Option(doc.title, String(slot));
     if (el('song').options[slot]) el('song').options[slot] = option;
     else el('song').append(option);
@@ -143,16 +160,16 @@
   }
 
   function demo(mistakes) {
-    const song = current.song, steps = songs[song].steps;
+    const song = current.song, {steps,bpm} = songs[song];
     device.choose(song);
     device.tap(163, 175);
     for (const [i, step] of steps.entries()) {
       for (const n of step.notes) {
         if (mistakes && i===4 && n===45) continue;
-        device.press(mistakes && i===2 && n===64 ? 66 : n, 500*(i+1));
+        device.press(mistakes && i===2 && n===64 ? 66 : n, Math.round((step.time-steps[0].time)*60000/bpm));
       }
     }
-    if (mistakes) device.press(61, 500*(steps.length+1));
+    if (mistakes) device.press(61, Math.round((steps.at(-1).time-steps[0].time)*60000/bpm)+500);
     device.tap(151, 170);
     update();
   }
@@ -282,7 +299,7 @@
       const hint = s.mistakes.length ?
         '左边是原谱，右边是实弹。'+(accepted.length ? '空心的 '+accepted.map(spell).join('、')+' 已弹对，' : '')+
           '错音是 '+s.mistakes.map(name).join('、')+'。' :
-        barName(g.bar)+'，第 '+g.beat+' 拍'+(g.grace ? '前的倚音，弹完再按主音。' :
+        whereText(g)+(g.grace ? '前的倚音，弹完再按主音。' :
           '。'+(s.matched ? '空心符头表示已经弹对。' : tip));
       describe(label, (s.matched ? '还差 ' : g.grace ? '倚音 ' : '应弹 ') + remaining.map(spell).join('  '), hint);
       if (s.mistakes.length) {
@@ -314,7 +331,7 @@
       action('再练一次', () => tap(s.drill ? 155 : 89));
     } else if (s.mode === 'flow') {
       describe('连弹中 · 已记录 '+s.played+' 组', '按自己的速度弹',
-        '按下琴键，68 毫秒内的不同音会合成和弦。墨水屏保持静止，弹完再复盘。');
+        '按下琴键，'+song.windowMs+' 毫秒内的不同音会合成和弦。墨水屏保持静止，弹完再复盘。');
       reference(song);
       action('结束并复盘', () => tap(152), 'main');
       action('取消', () => tap(32));
@@ -330,8 +347,8 @@
       const where = song.steps[s.group];
       const issue = s.want === 255 ? '多弹了 '+name(s.got) : s.got === 255 ? '漏弹了 '+pitchLabel(where,s.want) :
                     '应弹 '+pitchLabel(where,s.want)+'，实弹 '+name(s.got);
-      describe('第 '+(s.cursor+1)+' / '+s.changes+' 处', issue, barName(where.bar)+'，第 '+where.beat+
-        ' 拍'+(where.grace ? '倚音' : '')+(s.position < 0 ? '前' : s.position > 0 ? '后' : '')+'。重练时只检查本小节，原复盘会保留。');
+      describe('第 '+(s.cursor+1)+' / '+s.changes+' 处', issue, whereText(where)+
+        (where.grace ? '倚音' : '')+(s.position < 0 ? '前' : s.position > 0 ? '后' : '')+'。重练时只检查本小节，原复盘会保留。');
       action('练本节', () => tap(s.changes===1 ? 163 : 94), 'main');
       if (s.changes > 1) action('下一处', () => tap(169));
       action('返回总览', () => tap(22,17), 'link');

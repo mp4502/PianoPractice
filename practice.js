@@ -73,11 +73,12 @@
   }
 
   class Take {
-    constructor() {
+    constructor(windowMs=chordWindowMs) {
       this.keys=[];
+      this.windowMs=windowMs;
       this.stack=false;
     }
-    get played() { return groupPlayed(this.keys); }
+    get played() { return groupPlayed(this.keys,this.windowMs); }
     press(note,ms,simulated=false) {
       // A click is its own onset unless the player explicitly builds a chord.
       // Real piano keys are grouped later using the MIDI time window.

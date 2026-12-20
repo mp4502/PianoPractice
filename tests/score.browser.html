@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN">
 <meta charset="utf-8">
-<title>谱架 · MusicXML 复调、弱起与八度线测试</title>
+<title>谱架 · MusicXML 连音、复调与弱起测试</title>
 <style>
 body{max-width:760px;margin:2rem auto;font:16px/1.6 system-ui;padding:0 1rem}
 canvas{image-rendering:pixelated;margin-right:12px} [data-status=pass]{color:#07624b} [data-status=fail]{color:#b42a16}
 </style>
-<h1>复调、弱起、音域、倚音与延音测试</h1>
+<h1>连音、特殊时值、复调、弱起与音域测试</h1>
 <p id="result">正在检查</p>
 <div id="screens"></div>
 <script src="../compare.js"></script>
@@ -190,6 +190,8 @@ try{
     note('E4','<chord/><type>half</type><dot/>').replace('<duration>1','<duration>2')+voice('G4',2)]);
   const member=shortened.lines[0].parts[0].items[0].pitches[1];
   eq([member.duration,member.writtenDuration],[2,3],'和弦的演奏时值与谱面附点未分别保留');
+  eq(shortened.events[0].pitches.map(p=>p.sustain),[3,2],'和弦内各音的试听时长不正确');
+  eq(linked.events[2].pitches.map(p=>p.sustain),[3,1],'跨小节延音试听时长不正确');
   eq(shortened.events.map(e=>[e.time,e.notes]),[[0,[60,64]],[3,[67]]],'短和弦音改变了下一拍的位置');
   const courtesy=score([note('E5','<accidental>natural</accidental>')+note('C4','<chord/>')]);
   eq(JSON.parse(InkScore.exportCard(courtesy)).measures[0].events[0].courtesy,2,'提示性还原号没有跟随音高排序');
@@ -207,9 +209,129 @@ try{
     try{score([body]);}catch(e){message=e.message;}
     assert(message.includes(error),'无效的声部时间或连线未正确报错');
   }
+  // Special written values are independent of the MusicXML performance clock.
+  const div=d=>'<attributes><divisions>'+d+'</divisions></attributes>';
+  const mod=(a,b,more='')=>'<time-modification><actual-notes>'+a+'</actual-notes><normal-notes>'+b+
+    '</normal-notes>'+more+'</time-modification>';
+  const mark=(type,opts='',body='')=>'<notations><tuplet type="'+type+'" '+opts+'>'+body+'</tuplet></notations>';
+  const seq=(ticks,kind='eighth',ratio=[3,2],options='bracket="yes"',extra='')=>ticks.map((n,i)=>
+    voice('CDEFGAB'[i%7]+'4',1,n,'<type>'+kind+'</type>'+up+mod(...ratio)+extra+
+      (i===0?mark('start',options):i===ticks.length-1?mark('stop'):''))).join('');
+  const triplet=seq([40,40,40]),quint=seq([24,24,24,24,24],'16th',[5,4],'show-number="both" bracket="yes"');
+  const first=div(120)+triplet+quint+voice('A4',1,120)+back(360)+
+    [0,1,2].map(()=>voice('G3',5,120,'<staff>2</staff>')).join('');
+  const tuplets=score([first]);
+  eq(tuplets.events.map(e=>e.time),[0,1/3,2/3,1,1.2,1.4,1.6,1.8,2],'连音比例被重复应用');
+  eq(tuplets.events.map(e=>e.notes),[[55,60],[62],[64],[55,60],[62],[64],[65],[67],[55,69]],'两手在连音组后没有会合');
+  eq(tuplets.events.slice(0,3).map(e=>e.tuplet),[[3,2],[3,2],[3,2]],'三连音没有覆盖终点');
+  eq(tuplets.events.slice(3,8).map(e=>e.tuplet),Array(5).fill([5,4]),'五连音比例错误');
+  assert(!tuplets.events.at(-1).tuplet,'普通音上残留连音');
+  const eighth=tuplets.lines[0].parts[0].items[0];
+  eq([eighth.d,eighth.base,eighth.dots,eighth.writtenDuration],[1/3,.5,0,.5],'三连音八分音符被改写');
+  const repeated=score([div(120)+triplet.repeat(4)]);
+  eq(repeated.lines.map(l=>l.events.length),[6,6],'翻页拆开了能完整放下的三连音');
+  const co=score([div(120)+triplet+back(120)+quint.replaceAll('<voice>1','<voice>2').replaceAll(up,down)]);
+  assert(!co.events[0].tuplet && co.lines[0].parts[0].items[0].tuplets[0].id!==
+    co.lines[0].parts[0].items[1].tuplets[0].id,'不同声部的连音标记相互覆盖');
+  const rounded=score([div(256)+seq([85,85,86])+voice('G4',1,256)]);
+  eq(rounded.events.map(e=>e.time),[0,85/256,170/256,1],'原文件的 85/85/86 起音被平均化');
+  eq(rounded.events.map(e=>e.pitches[0].sustain),[85/256,85/256,86/256,1],'试听丢失余数');
+  const implicitValues=score([div(256)+seq([85,85,86]).replaceAll('<type>eighth</type>','')+
+    '<note><rest/><duration>37</duration></note>'+voice('C5',1,256)]);
+  eq(implicitValues.events.map(e=>e.time),[0,85/256,170/256,293/256],'未写类型的特殊时值被量化');
+  const unstated=implicitValues.lines[0].parts[0].items[0];
+  eq([unstated.type,unstated.writtenDuration,unstated.d],[null,null,85/256],'未声明的符尾不应按近似时长推测');
+  assert(!implicitValues.events[0].value && implicitValues.events[0].tuplet[0]===3,'时长比例与未知的谱面值混淆');
+  view.practice(implicitValues,0);
+  for(const [actual,normal] of [[2,3],[4,3],[6,4],[7,4],[9,8]]){
+    const group=seq(Array(actual).fill(normal),'16th',[actual,normal]);
+    const test=score([div(actual*4)+group+voice('C5',1,actual*4)]);
+    eq(test.events.at(-1).time,normal/4,'特殊连音组时间不正确');
+    eq(test.events.at(-2).tuplet,[actual,normal],'连音比例被约分或丢失');
+    for(let k=0;k<test.pages.length;k++)view.practice(test,k);
+  }
+  const six=seq([20,20,20],'16th');
+  const sixteenths=score([div(120)+six+six+voice('G4',1,120)+back(240)+voice('C3',5,120,'<staff>2</staff>')+
+    voice('G3',5,120,'<staff>2</staff>')]);
+  eq(sixteenths.events.map(e=>e.time),[0,1/6,2/6,3/6,4/6,5/6,1],'十六分音符三连音的拍点有累加误差');
+  eq(sixteenths.events.at(-1).notes,[55,67],'交错声部错开了一个拍点');
+  const pu=upbeat('number="0" implicit="yes"',div(120)+six+div(2),6,8);
+  eq(pu.events.map(e=>e.beat),[6,6+1/3,6+2/3,1],'复拍子弱起中的三连音定位错误');
+  const tm=mod(3,2,'<normal-type>eighth</normal-type><normal-dot/>');
+  const unmarked=score([div(120)+voice('C5',1,60,'<type>eighth</type><dot/>'+tm)]);
+  const u=unmarked.lines[0].parts[0].items[0];
+  eq([u.d,u.writtenDuration,u.dots,u.timeModification.normalDots],[.5,.75,1,1],'标准附点改变了谱面或拍点');
+  assert(!u.tuplets && unmarked.events[0].tuplet[0]===3,'时长提示不应产生原谱没有的括号');
+  const restTriplet=score([div(120)+triplet.replace(/<pitch><step>D<[/]step>.*?<[/]pitch>/,'<rest/>')]);
+  eq(restTriplet.events.map(e=>e.time),[0,2/3],'三连音休止符不应触发按键');
+  const rest=restTriplet.lines[0].parts[0].items[1];
+  assert(rest.rest && rest.tuplets[0].actual===3 && rest.base===.5,'三连音休止符写法丢失');
+  const values=score([div(240)+voice('C4',1,420,'<type>quarter</type><dot/><dot/>')+
+    voice('D4',1,30,'<type>32nd</type>')+voice('E4',1,15,'<type>64th</type>')+
+    '<note><rest/><duration>45</duration><type>32nd</type><dot/></note>'+voice('F4',1,240)]);
+  eq(values.events.map(e=>e.time),[0,1.75,1.875,2.125],'附点、短音或短休止符影响下一拍');
+  eq(JSON.parse(InkScore.exportCard(values)).measures[0].events.map(e=>e.value||null),
+    [[4,2,0],[32,0,0],[64,0,0],null],'卡文件的独立时值提示丢失');
+  const mixed=score([div(120)+voice('C5',1,15,'<type>32nd</type>')+back(15)+voice('C3',5,120,'<staff>2</staff>')]);
+  eq(mixed.events[0].value,[32,0,1],'右手特殊时值错误应用到左手');
+  const lower=score([div(120)+voice('C5',1,120)+back(120)+voice('C3',5,210,'<staff>2</staff><type>quarter</type><dot/><dot/>')]);
+  eq(InkScore.valueLabel(lower.events[0].value),'下行双附点四分音符','下行附点曲谱提示错误');
+  // Count actual black strips halfway between stems, after conversion
+  // to a monochrome frame. Single-pixel staff lines do not count.
+  for(const [type,ticks,count] of [['eighth',120,1],['16th',60,2],['32nd',30,3],['64th',15,4]]){
+    const joined=['begin','end'].map(side=>voice('A4',1,ticks,'<type>'+type+'</type>'+up+
+      Array.from({length:count},(_,i)=>'<beam number="'+(i+1)+'">'+side+'</beam>').join(''))).join('');
+    view.practice(score([div(240)+joined]),0);
+    const pixels=snapshot(target);
+    let run=0,strips=0;
+    for(let y=0;y<200;y++){
+      if(pixels[(y*200+121)*4]<100)run++;
+      else {if(run>=2)strips++;run=0;}
+    }
+    assert(strips===count,type+' 的符杠与谱线粘连或缺失');
+  }
+  eq(values.lines[0].parts[0].items.map(i=>[i.base,i.dots]),[[1,2],[.125,0],[.0625,0],[.125,1],[1,0]],'特殊时值符尾或附点错误');
+  const crossBar=score([div(120)+voice('C4',1,40,mod(3,2)+mark('start')+start),
+    voice('C4',1,40,mod(3,2)+stop)+voice('D4',1,40,mod(3,2)+mark('stop'))]);
+  eq(crossBar.events.map(e=>[e.notes,e.tuplet]),[[[60],[3,2]],[[62],[3,2]]],'跨小节的连音和延音处理错误');
+  const nested=score([div(120)+voice('C4',1,40,mod(3,2)+mark('start'))+
+    voice('D4',1,16,'<type>16th</type>'+mod(15,8)+mark('start','number="2"',
+      '<tuplet-actual><tuplet-number>5</tuplet-number></tuplet-actual>'+
+      '<tuplet-normal><tuplet-number>4</tuplet-number></tuplet-normal>'))+
+    voice('E4',1,16,'<type>16th</type>'+mod(15,8)+mark('stop','number="2"'))+
+    voice('F4',1,40,mod(3,2)+mark('stop'))]);
+  eq(nested.lines[0].parts[0].items[1].tuplets.map(t=>[t.actual,t.normal]),[[3,2],[5,4]],'嵌套标记被累计时长比例替换');
+  const before=JSON.stringify(tuplets),out=InkScore.exportCard(tuplets);
+  eq(JSON.parse(out).measures[0].events.map(e=>e.tuplet),tuplets.events.map(e=>e.tuplet),'连音组没有传递到 SD 文件');
+  const printed=makeCanvas(),engraver=InkEngraver(printed);
+  const labels=[],fill=CanvasRenderingContext2D.prototype.fillText;
+  CanvasRenderingContext2D.prototype.fillText=function(s,...args){labels.push(String(s));return fill.call(this,s,...args);};
+  try {
+    engraver.practice(tuplets,0);
+    assert(labels.includes('3') && labels.includes('5:4'),'连音数字没有按原谱显示');
+    view.practice(score([div(120)+triplet.replace('bracket="yes"','bracket="no" show-number="none"')]),0);
+    assert(labels.filter(s=>s==='3').length===1,'原谱隐藏的连音数字被强制显示');
+    const step=new InkPractice.Guide(tuplets.events);
+    step.press(60);step.press(55);view.guide(tuplets,step);
+    assert(target.getAttribute('aria-label').includes('1+1/3 拍三连音'),'逐音连音提示缺少分数拍');
+    const take=tuplets.events.map((e,i)=>({notes:i===1?[61]:e.notes,ms:e.time*500}));
+    const compared=InkCompare.align(tuplets.events,take,{bpm:120});
+    eq(compared.issues.map(i=>i.type),['wrong'],'连音被误判为抢拍或拖拍');
+    labels.length=0;
+    view.review(tuplets,compared,compared.issues[0],'三连音错音');
+    assert(labels.filter(s=>s==='3').length===1,'复盘把原谱连音误标在实弹上');
+    for(const source of [co,values,restTriplet,nested])view.practice(source,0);
+  }finally{CanvasRenderingContext2D.prototype.fillText=fill;}
+  assert(JSON.stringify(tuplets)===before && InkScore.exportCard(tuplets)===out,'显示连音后原谱被改写');
+  for(const bad of [mod(0,2),mod(3,-1),mod(2.5,2),mod(3,2,'<normal-dot/>'),
+      mod(3,2)+mark('start'),mod(3,2)+mark('stop'),mod(3,2)+mark('start','bracket="bad"')]){
+    let message='';
+    try{score([note('C4','<type>eighth</type>'+bad)]);}catch(e){message=e.message;}
+    assert(message.includes('第 1 小节') && message.includes('连音组'),'无效的连音组未定位到小节');
+  }
   result.dataset.status='pass';
   view.guide(high,new InkPractice.Guide(high.events));
-  result.textContent='通过。已核对复调、弱起、谱号、调号、八度线、倚音和延音。下方依次为逐音、错八度对照、原谱和复盘。';
+  result.textContent='通过。已核对连音、特殊时值、复调、弱起、谱号、调号、八度线、倚音和延音。下方依次为逐音、错八度对照、原谱、复盘和连音组。';
 }catch(e){
   result.dataset.status='fail';
   result.textContent=e.message;
