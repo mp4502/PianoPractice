@@ -41,7 +41,8 @@ typedef struct {
 enum { ACT_NONE = 0, ACT_SCAN = -1, ACT_FILTER = -2, ACT_NEXT = -3,
        ACT_BACK = -4, ACT_PRACTICE = -5, ACT_PLAIN = -6, ACT_CATALOG = -7,
        ACT_START = -8, ACT_RESTART = -9, ACT_CHOOSE_DEVICE = -10, ACT_TRANSFER = -11,
-       ACT_FLOW = -12, ACT_END = -13, ACT_DETAILS = -14, ACT_PREV = -15, ACT_DRILL = -16 };
+       ACT_FLOW = -12, ACT_END = -13, ACT_DETAILS = -14, ACT_PREV = -15, ACT_DRILL = -16,
+       ACT_OCTAVES = -17 };
 typedef struct {
     uint32_t generation;
     int action;             // positive = one-based index in the displayed list

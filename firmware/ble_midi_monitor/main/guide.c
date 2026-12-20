@@ -1,6 +1,23 @@
 #include "guide.h"
 #include <string.h>
 
+static void load_target(guide_t *g)
+{
+    guide_view_t *v = &g->view;
+    v->target = g->lesson->steps[g->first + v->index];
+    if (v->unfolded) {
+        v->target.planned = true;
+        v->target.octaves[0] = v->target.octaves[1] = 0;
+    }
+}
+
+void guide_toggle_octaves(guide_t *g)
+{
+    if (g->view.index >= g->view.total) return;
+    g->view.unfolded = !g->view.unfolded;
+    load_target(g);
+}
+
 void guide_begin(guide_t *g, const lesson_t *lesson)
 {
     *g = (guide_t){
@@ -47,7 +64,7 @@ bool guide_press_at(guide_t *g, uint8_t pitch, uint32_t ms)
             v->matched = 0;
             v->wrong_count = 0;
             g->missed = false;
-            if (v->index < v->total) v->target = g->lesson->steps[g->first + v->index];
+            if (v->index < v->total) load_target(g);
         }
         return true;
     }

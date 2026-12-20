@@ -69,6 +69,7 @@ h1{font-size:clamp(23px,2.7vw,29px);font-weight:680;letter-spacing:.03em;white-s
 .lip{background:#30362f;padding:4px;border-radius:9px;box-shadow:0 -1px 1px 1px #999a8e,0 2px 1px white}
 canvas{display:block;width:clamp(219px,24vw,256px);aspect-ratio:1;height:auto;border-radius:5px;background:#e7e8db;image-rendering:pixelated}
 .stageFoot{height:32px;font-size:12px;letter-spacing:.04em;color:#59685e}
+.stageFoot [data-id=unfold]{min-height:26px;padding:2px 5px;color:inherit;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
 .panel{padding:30px clamp(25px,3.7vw,44px);display:flex;flex-direction:column;justify-content:center}
 .block{display:flex;flex-direction:column;justify-content:space-between;gap:22px;min-height:316px}
 .modes,.actions{display:grid;grid-template-columns:1fr 1fr;gap:11px}

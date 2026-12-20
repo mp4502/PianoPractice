@@ -1,6 +1,7 @@
 // Streaming reader for the narrow v1 JSON schema produced by InkScore.exportCard.
 // A fixed input window and a fixed call depth keep memory independent of song length.
 #include "card_score.h"
+#include "notation.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -171,9 +172,40 @@ static bool pitches(reader_t *r, score_step_t *step, bool upper)
     return take(r, ']');
 }
 
+static bool read_pair(reader_t *r, int8_t pair[2], int limit)
+{
+    if (!take(r, '[')) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (i && !take(r, ',')) return false;
+        bool negative = take(r, '-');
+        if (negative && !digit(r->ch)) return false;
+        int n = integer(r, negative, limit);
+        if (n < 0) return false;
+        pair[i] = negative ? -n : n;
+    }
+    return take(r, ']');
+}
+
+static bool spell_pitches(score_step_t *s, const char *spell)
+{
+    if (strlen(spell) != s->count) return false;
+    for (unsigned i = 0; i < s->count; ++i) {
+        int natural = s->notes[i];
+        if (spell[i] == 'b') {
+            s->flats |= 1u << i;
+            ++natural;
+        } else if (spell[i] == '#') {
+            s->sharps |= 1u << i;
+            --natural;
+        } else if (spell[i] != 'n') return false;
+        if (black_key(natural)) return false;
+    }
+    return true;
+}
+
 static bool events(reader_t *r, card_score_t *out)
 {
-    static const char *const keys[] = {"beat", "right", "left", "grace", NULL};
+    static const char *const keys[] = {"beat", "right", "left", "grace", "spell", "octaves", NULL};
     if (!take(r, '[')) return false;
     if (take(r, ']')) return true; // a measure of rests
     double previous = 0;
@@ -183,6 +215,7 @@ static bool events(reader_t *r, card_score_t *out)
         if (++count > 256 || !take(r, '{')) return false;
         unsigned seen = 0;
         double beat = 0;
+        char spell[STEP_NOTES+1];
         score_step_t step = {.measure = out->measures};
         do {
             int k = field(r, keys, &seen);
@@ -199,11 +232,17 @@ static bool events(reader_t *r, card_score_t *out)
                     advance(r);
                 }
                 step.grace = true;
+            } else if (k == 4) {
+                if (!read_text(r, spell, sizeof(spell))) return false;
+            } else if (k == 5) {
+                if (!read_pair(r, step.octaves, 2)) return false;
+                step.planned = true;
             } else if (!pitches(r, &step, k == 1)) {
                 return false;
             }
         } while (take(r, ','));
         if ((seen & 7u) != 7u || !step.count || !take(r, '}')) return false;
+        if ((seen & (1u << 4)) && !spell_pitches(&step, spell)) return false;
         if (awaiting_main ? beat != previous : beat <= previous) return false;
         previous = beat;
         awaiting_main = step.grace;
@@ -218,11 +257,14 @@ static bool events(reader_t *r, card_score_t *out)
 
 static bool measures(reader_t *r, card_score_t *out)
 {
-    static const char *const keys[] = {"number", "time", "events", NULL};
+    static const char *const keys[] = {"number", "time", "events", "clefs", "fifths", NULL};
     if (!take(r, '[')) return false;
     do {
         if (++out->measures > 1500 || !take(r, '{')) return false;
         unsigned seen = 0;
+        uint32_t first = out->groups;
+        uint8_t clefs = 0;
+        int8_t fifths[2] = {0};
         do {
             switch (field(r, keys, &seen)) {
             case 0:
@@ -237,11 +279,27 @@ static bool measures(reader_t *r, card_score_t *out)
             case 2:
                 if (!events(r, out)) return false;
                 break;
+            case 3: {
+                char signs[3];
+                if (!read_text(r, signs, sizeof signs) || strlen(signs) != 2 ||
+                    strspn(signs, "GF") != 2) return false;
+                if (signs[0] == 'F') clefs |= UPPER_F;
+                if (signs[1] == 'G') clefs |= LOWER_G;
+                break;
+            }
+            case 4:
+                if (!read_pair(r, fifths, 7)) return false;
+                break;
             default:
                 return false;
             }
         } while (take(r, ','));
-        if (seen != 7 || !take(r, '}')) return false;
+        if ((seen & 7u) != 7u || !take(r, '}')) return false;
+        // Measure fields can follow the events in a JSON object.
+        if (r->steps) for (uint32_t i = first; i < out->groups; ++i) {
+            r->steps[i].clefs = clefs;
+            memcpy(r->steps[i].fifths, fifths, sizeof fifths);
+        }
     } while (take(r, ','));
     return take(r, ']') && out->groups;
 }

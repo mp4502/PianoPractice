@@ -11,6 +11,7 @@ typedef struct {
     uint16_t matched;             // bit i = already accepted notes[i] of the current group
     uint8_t wrong[STEP_NOTES];    // distinct wrong pitches in the latest attempt
     uint8_t wrong_count;
+    bool unfolded; // show the sounding register without an octave line
     score_step_t target;
 } guide_view_t;
 
@@ -22,6 +23,7 @@ typedef struct {
 } guide_t;
 
 void guide_begin(guide_t *g, const lesson_t *lesson);
+void guide_toggle_octaves(guide_t *g);
 // Start at the first onset of the given group’s measure and stop at its end.
 bool guide_measure(guide_t *g, const lesson_t *lesson, uint32_t group);
 // Only a new Note On with positive velocity belongs here. Returns true when

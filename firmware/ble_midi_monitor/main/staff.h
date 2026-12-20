@@ -2,9 +2,11 @@
 #include "live_notes.h"
 #include "guide.h"
 
+enum { ACC_FLAT=-1, ACC_NATURAL=0, ACC_SHARP=1, ACC_NONE=2 };
 typedef struct {
     int x, y;
-    bool sharp, treble;
+    int accidental;
+    bool upper;
 } staff_pitch_t;
 
 // Positive signs are above the staff (8va, 15ma), negative below (8vb, 15mb).
@@ -13,19 +15,21 @@ typedef struct {
     int octaves, y;
 } octave_mark_t;
 
-enum { STAFF_TREBLE = 1, STAFF_BASS = 2, STAFF_BOTH = 3 };
+enum { STAFF_UPPER = 1, STAFF_LOWER = 2, STAFF_BOTH = 3 };
 typedef struct {
     unsigned visible;
     octave_mark_t upper_mark, lower_mark;
     int gap;       // staff line spacing, pixels
-    int treble_y;  // top (F5) line
-    int bass_y;    // top (A3) line
+    int upper_y, lower_y; // y of the top line in each row
+    uint8_t clefs;
+    int8_t fifths[2];
     staff_pitch_t pitch[STEP_NOTES];
 } staff_layout_t;
 
 staff_layout_t staff_layout(const live_snapshot_t *group, bool plain);
 void staff_draw(uint8_t *pixels, const live_snapshot_t *group, bool plain);
 void pitch_name(char out[6], uint8_t midi);
+void spelled_name(char out[6], uint8_t midi, int alter);
 staff_layout_t staff_target_layout(const score_step_t *step, bool plain);
 void staff_target(uint8_t *pixels, const score_step_t *step, uint16_t matched, bool plain);
 

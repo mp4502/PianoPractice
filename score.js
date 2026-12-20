@@ -13,6 +13,54 @@
   function written(p) {
     return chars[p.step%7]+(['♭','','♯'][p.alter+1])+Math.floor(p.step/7);
   }
+  // Fifths describe the printed key signature. A MusicXML pitch already
+  // includes its alteration, so the signature must never transpose it.
+  function keyAlter(fifths,step) {
+    const order=fifths<0?'BEADGCF':'FCGDAEB';
+    return order.indexOf(chars[step%7])<Math.abs(fifths) ? Math.sign(fifths) : 0;
+  }
+  function accidentalFor(p,fifths=0) {
+    return p.natural || p.restate || p.alter!==keyAlter(fifths,p.step) ? p.alter : null;
+  }
+  // Decide once for each staff of the complete measure, before splitting
+  // into pages. The same key keeps its position through a chord and a solo.
+  function octaveShift(sign,pitches) {
+    const steps=pitches.map(p=>p.step-(sign==='G'?34:22));
+    const high=Math.max(...steps),low=Math.min(...steps);
+    if(high>=19 && low>=9)return 2;
+    if(high>=10 && low>=0)return 1;
+    if(low<=-19 && high<=-9)return -2;
+    if(low<=-10 && high<=0)return -1;
+    return 0;
+  }
+  // In MusicXML "down" moves the printed heads down from sounding pitch.
+  // Apply marks in musical time, independently of the order of the staves
+  // around a backup. If the score has marks, leave unmarked passages alone.
+  function applyOctaves(bars,marks) {
+    if(!marks.some(row=>row.length))return;
+    for(const [staff,row] of marks.entries()) {
+      row.sort((a,b)=>a.time-b.time);
+      let current=null,i=0;
+      function advance(to) {
+        while(i<row.length && row[i].time<=to+1e-6) {
+          const mark=row[i++];
+          if(mark.type==='stop' || mark.type==='continue') {
+            if(mark.id!==current?.id)mark.invalid('的八度线缺少对应起点。');
+            if(mark.type==='stop')current=null;
+          } else {
+            if(current)mark.invalid('同一谱表有重叠的八度线。');
+            current=mark;
+          }
+        }
+      }
+      for(const bar of bars)for(const item of bar.parts[staff]?.items||[]) {
+        advance(bar.start+(item.anchor??item.at));
+        item.octaves=current?.shift??0;
+      }
+      advance(Infinity);
+      if(current)current.invalid('开始的八度线缺少终点。');
+    }
+  }
   function xmlRoot(src) {
     if(src.length>6e6 || /<!ENTITY/i.test(src)) throw Error('谱面过大或含自定义 XML 实体。');
     const d=new DOMParser().parseFromString(src,'application/xml');
@@ -23,6 +71,10 @@
     const lines=[],pages=[],events=[];
     const grand=bars.some(bar=>bar.parts.length===2);
     for (const bar of bars) {
+      for(const part of bar.parts) {
+        const shift=octaveShift(part.sign,part.items.flatMap(g=>g.pitches.filter(p=>!p.held)));
+        for(const g of part.items)g.octaves??=shift;
+      }
       const positions=sorted(bar.parts.flatMap(p=>p.items.map(x=>x.at)));
       if(!positions.length) positions.push(0);
       let start=0;
@@ -30,7 +82,7 @@
         let stop=start, width=0;
         while(stop<positions.length) {
           const at=positions[stop];
-          const dense=bar.parts.some(p=>p.items.some(g=>g.at===at && g.pitches.some(v=>v.alter||v.natural)));
+          const dense=bar.parts.some(p=>p.items.some(g=>g.at===at && g.pitches.some(v=>accidentalFor(v,p.fifths)!==null)));
           const w=dense?24:18;
           if(width+w>144 && stop>start)break;
           width+=w;stop++;
@@ -89,7 +141,7 @@
     if(parts.length!==1)throw Error('请选择单个钢琴声部，可包含高低音两行。多乐器请先分谱。');
     const title=val(one(doc,'work'),'work-title')||val(doc,'movement-title')||fileTitle;
     let divisions=1,num=4,den=4,clock=0,staves=1,bpm=0;
-    const clefs=['G','F'],bars=[],ties=new Map();
+    const clefs=['G','F'],fifths=[0,0],marks=[[],[]],bars=[],ties=new Map();
     let lastPosition=-Infinity;
     const measures=each(parts[0],'measure');
     if(measures.length>1500) throw Error('请截取不超过 1500 小节的片段。');
@@ -101,13 +153,21 @@
       for(const e of m.children) {
         const tag=e.localName;
         if(tag==='attributes'){
-          if(at && (one(e,'time')||one(e,'clef')))invalid('有小节内换拍或换谱号，请分段。');
+          if(at && (one(e,'time')||one(e,'clef')||one(e,'key')))invalid('有小节内换拍、换调号或换谱号，请分段。');
           const time=one(e,'time');
           if(time){num=Number(val(time,'beats'));den=Number(val(time,'beat-type'));}
           divisions=Number(val(e,'divisions',divisions));
           staves=Number(val(e,'staves',staves));
           if(!(divisions>0 && divisions<=1e7 && num>=1 && num<=32 && [1,2,4,8,16,32].includes(den)))invalid('的拍号或时值不支持。');
           if(![1,2].includes(staves)||one(e,'transpose'))invalid('只支持未移调的单、双行钢琴谱。');
+          for(const key of each(e,'key')) {
+            const staff=Number(key.getAttribute('number')||0);
+            const count=Number(val(key,'fifths',NaN));
+            if(![0,1,2].includes(staff)||!Number.isInteger(count)||Math.abs(count)>7)
+              invalid('的调号不支持，请使用普通升降调号。');
+            if(staff)fifths[staff-1]=count;
+            else fifths.fill(count);
+          }
           for(const c of each(e,'clef')) {
             const k=Number(c.getAttribute('number')||1)-1, sign=val(c,'sign');
             const canonical=sign==='G'?2:4;
@@ -118,7 +178,15 @@
           const sound=tag==='sound'?e:one(e,'sound');
           const speed=Number(sound?.getAttribute('tempo'));
           if(!bpm && speed>=20 && speed<=300)bpm=Math.round(speed);
-          if(one(one(e,'direction-type'),'octave-shift'))invalid('含八度移位线，请先展开。');
+          for(const dir of each(e,'direction-type'))for(const mark of each(dir,'octave-shift')) {
+            const staff=Number(val(e,'staff',1))-1,type=mark.getAttribute('type');
+            const size=Number(mark.getAttribute('size')||8),id=Number(mark.getAttribute('number')||1);
+            const time=clock+at+Number(val(e,'offset',0))/divisions;
+            if(![0,1].includes(staff)||!['up','down','stop','continue'].includes(type)||
+                ![8,15].includes(size)||!Number.isInteger(id)||id<1||!Number.isFinite(time)||time<0)
+              invalid('的八度线格式不支持。');
+            marks[staff].push({time,id,type,shift:(type==='down'?1:-1)*(size===8?1:2),invalid});
+          }
         } else if(['backup','forward','note'].includes(tag)) {
           const d=Number(val(e,'duration'))/divisions;
           if(tag!=='note'){
@@ -152,7 +220,7 @@
             // original staff and absolute MIDI pitch for all 88 piano keys.
             const label=chars[ix]+['♭','','♯'][alt+1]+oct;
             if(n<21 || n>108)invalid('的 '+label+'（MIDI '+n+'）超出钢琴音域 A0–C8。');
-            const pch={n,step,alter:alt};
+            const pch={n,step,alter:alt,natural:val(e,'accidental')==='natural' && alt===0};
             const types=new Set([...each(e,'tie'),...each(one(e,'notations'),'tied')].map(t=>t.getAttribute('type')));
             if(types.size) {
               const key=staff+'/'+val(e,'voice','1')+'/'+n;
@@ -179,17 +247,19 @@
           if(!g.grace && g.at<last) invalid('同一谱表有独立复调声部。请先拆分左右手。');
           if(g.pitches.length>5)invalid('同一谱表的和弦超过 5 个音。');
           for(const p of g.pitches){
-            p.natural=!!state.get(p.step)&&!p.alter;
+            p.natural ||= !!state.get(p.step)&&!p.alter;
+            if(state.has(p.step) && state.get(p.step)!==p.alter)p.restate=true;
             state.set(p.step,p.alter);
           }
           if(!g.grace)last=g.at+g.d;
           lastPosition=Math.max(lastPosition,clock+g.at);
         }
-        return {sign:clefs[h],items};
+        return {sign:clefs[h],fifths:fifths[h],items};
       });
       bars.push({id:bars.length,label,start:clock,num,den,parts});
       clock+=end||num*4/den;
     }
+    applyOctaves(bars,marks);
     return makeScore(title,bars,bpm||80);
   }
   async function extractScore(bytes) {
@@ -257,15 +327,25 @@
     const bpm=score.tempo,measures=[];
     if(!Number.isInteger(bpm)||bpm<20||bpm>300)throw Error('曲谱速度应为 20 到 300 BPM 的整数。');
     // A dense measure may span several display lines. Keep even all-rest measures.
-    for(const {id,num,den} of score.lines){
+    for(const {id,num,den,parts} of score.lines){
       if(measures[id])continue;
       if(id!==measures.length || id>=1500)throw Error('请截取不超过 1500 小节的片段。');
       if(!Number.isInteger(num)||num<1||num>32||![1,2,4,8,16,32].includes(den))
         throw Error('第 '+(id+1)+' 小节的拍号不支持导出。');
-      measures.push({number:id+1,time:[num,den],events:[]});
+      const bar={number:id+1,time:[num,den],events:[]};
+      // Omitted metadata means the conventional G/F pair and no sharps
+      // or flats. Each measure is self-contained, also for a one-bar drill.
+      const [top,bottom]=parts.length===1 && parts[0].sign==='F' ? [null,parts[0]] : parts;
+      const clefs=(top?.sign||'G')+(bottom?.sign||'F');
+      const keys=[top?.fifths??0,bottom?.fifths??0];
+      if(!/^[GF]{2}$/.test(clefs)||keys.some(n=>!Number.isInteger(n)||Math.abs(n)>7))
+        throw Error('第 '+(id+1)+' 小节的谱号或调号无效。');
+      if(clefs!=='GF')bar.clefs=clefs;
+      if(keys.some(Boolean))bar.fifths=keys;
+      measures.push(bar);
     }
     if(!score.events.length)throw Error('乐谱里没有可弹奏的音。');
-    for(const {bar,line,beat,pitches,grace} of score.events){
+    for(const {bar,line,at,beat,pitches,grace} of score.events){
       const {events}=measures[bar],{parts}=score.lines[line];
       const prior=events.at(-1);
       if(events.length>=256||!Number.isFinite(beat)||beat<1||
@@ -279,6 +359,24 @@
       }
       if(!pitches.length||right.length>5||left.length>5)throw Error('第 '+(bar+1)+' 小节的和弦不支持导出。');
       const event={beat,right:sorted(right),left:sorted(left)};
+      // The card merges a unison and prefers the upper spelling. Include
+      // a spelling string only if MIDI's default sharp names would differ.
+      const names=sorted([...right,...left]).map(n=>
+        pitches.find(p=>p.n===n && !p.staff) || pitches.find(p=>p.n===n));
+      if(names.some(p=>p.alter!=null && p.alter!==pitchOf(p.n).alter)) {
+        event.spell=names.map(p=>['b','n','#'][(p.alter??pitchOf(p.n).alter)+1]).join('');
+      }
+      // A zero pair is significant when the original deliberately keeps
+      // ledger lines. Do not let an unrelated wrong key change the notation.
+      const octaves=[0,0];
+      let wouldShift=false;
+      for(const [i,part] of parts.entries()) {
+        const notes=pitches.filter(p=>p.staff===i);
+        if(!notes.length)continue;
+        octaves[bassOnly?1:i]=part.items?.find(g=>g.at===at)?.octaves??0;
+        wouldShift ||= !!octaveShift(part.sign,notes);
+      }
+      if(wouldShift||octaves.some(Boolean))event.octaves=octaves;
       if(grace)event.grace=true;
       events.push(event);
     }
@@ -298,6 +396,6 @@
     });
     return {...makeScore('晨光练习曲',bars,80),arrangement:grand?'双手版':'单手版'};
   }
-  root.InkScore={readXml,readFile,demo,pitchOf,written,exportCard,cardFilename};
+  root.InkScore={readXml,readFile,demo,pitchOf,written,keyAlter,accidentalFor,exportCard,cardFilename};
   if(typeof module!=='undefined' && module.exports)module.exports=root.InkScore;
 })(globalThis);

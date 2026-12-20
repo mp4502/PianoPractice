@@ -117,3 +117,38 @@ test('unmetered grace attacks precede the main beat and never replace it',()=>{
   assert.throws(()=>card({...score,events:[grace,score.events[1]]}),/拍点/);
   assert.throws(()=>card({...score,events:[first,first]}),/拍点/);
 });
+
+test('card notation preserves both clefs, key signatures, enharmonics and a deliberate absence of 8va',()=>{
+  const score=demo(true),part=score.lines[0].parts;
+  part[0].sign='F';part[1].sign='G';
+  part[0].fifths=-2;part[1].fifths=3;
+  part[0].items[0].octaves=1;
+  part[1].items[0].octaves=-1;
+  const first=score.events[0];
+  first.pitches=[{staff:0,n:70,step:34,alter:-1},{staff:1,n:59,step:28,alter:-1},
+    {staff:0,n:72,step:34,alter:1}];
+  const m=card(score).measures[0];
+  assert.equal(m.clefs,'FG');
+  assert.deepEqual(m.fifths,[-2,3]);
+  assert.deepEqual(m.events[0],{beat:1,right:[70,72],left:[59],spell:'bb#',octaves:[1,-1]});
+  part[0].sign='G';part[1].sign='F';
+  part[0].items[0].octaves=0;
+  first.pitches=[{staff:0,n:88,step:44,alter:0}];
+  assert.deepEqual(card(score).measures[0].events[0].octaves,[0,0]);
+  part[1].fifths=8;
+  assert.throws(()=>exportCard(score),/调号/);
+});
+
+test('the key signature supplies F sharp and C sharp, with a natural when the alteration is cancelled',()=>{
+  const {pitchOf,keyAlter,accidentalFor}=require('../score.js');
+  assert.equal(accidentalFor(pitchOf(66),2),null);
+  assert.equal(accidentalFor(pitchOf(61),2),null);
+  assert.equal(accidentalFor(pitchOf(60),2),0);
+  assert.equal(accidentalFor(pitchOf(70,true),-1),null);
+  assert.equal(accidentalFor(pitchOf(70,true),0),-1);
+  for(let i=0;i<=7;i++) {
+    const degrees=[0,1,2,3,4,5,6].map(d=>28+d);
+    assert.equal(degrees.filter(d=>keyAlter(i,d)===1).length,i);
+    assert.equal(degrees.filter(d=>keyAlter(-i,d)===-1).length,i);
+  }
+});

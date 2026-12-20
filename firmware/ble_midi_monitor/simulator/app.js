@@ -34,12 +34,19 @@
     new Uint8Array(device.memory.buffer, device.input(), data.length).set(data);
     if (!device.load(slot, data.length)) throw Error('固件无法读取这份曲谱，请用谱架重新导出。');
     const steps = doc.measures.flatMap(m => m.events.map(e => ({
-      bar: m.number, beat:e.beat, grace:!!e.grace, notes: InkCompare.sorted([...e.left, ...e.right])
+      bar: m.number, beat:e.beat, grace:!!e.grace, spell:e.spell, notes: InkCompare.sorted([...e.left, ...e.right])
     })));
     songs[slot] = {title:doc.title, bpm:doc.bpm, measures:doc.measures.length, steps};
     const option = new Option(doc.title, String(slot));
     if (el('song').options[slot]) el('song').options[slot] = option;
     else el('song').append(option);
+  }
+
+  function pitchLabel(step,n) {
+    const code=step.spell?.[step.notes.indexOf(n)];
+    if (!code) return name(n);
+    const alter={b:-1,n:0,'#':1}[code];
+    return InkScore.written({...InkScore.pitchOf(n-alter),alter});
   }
 
   function readState() {
@@ -180,7 +187,7 @@
           row.append(hint,notes);
           ref.append(row);
         }
-        notes.textContent += (notes.textContent ? '　' : '') + (step.grace?'倚音 ':'') + step.notes.map(name).join('+');
+        notes.textContent += (notes.textContent ? '　' : '') + (step.grace?'倚音 ':'') + step.notes.map(n=>pitchLabel(step,n)).join('+');
       }
       if (song.steps.length > 80) ref.append('这里只列出前 80 组。');
     }
@@ -264,20 +271,21 @@
       const label = (s.drill ? '小节重练' : '逐音练习') + '　' + (s.index+1) + ' / ' + s.total;
       const accepted = g.notes.filter((_,i) => s.matched & (1<<i));
       const played = InkCompare.sorted([...accepted, ...s.mistakes]);
+      const spell = n=>pitchLabel(g,n);
       const marks = s.octaves.filter(Boolean);
       const octave = marks.length === 2 ? '上下两行分别按虚线标记移位。' :
         ({1:'8va 线内弹高一个八度。', '-1':'8vb 线内弹低一个八度。',
           2:'15ma 线内弹高两个八度。', '-2':'15mb 线内弹低两个八度。'})[marks[0]];
       const tip = octave ? octave+'音名已经对应实际琴键。' : '点下方琴键试弹，和弦可以分开按。';
       const hint = s.mistakes.length ?
-        '左边是原谱，右边是实弹。'+(accepted.length ? '空心的 '+accepted.map(name).join('、')+' 已弹对，' : '')+
+        '左边是原谱，右边是实弹。'+(accepted.length ? '空心的 '+accepted.map(spell).join('、')+' 已弹对，' : '')+
           '错音是 '+s.mistakes.map(name).join('、')+'。' :
         '第 '+g.bar+' 小节，第 '+g.beat+' 拍'+(g.grace ? '前的倚音，弹完再按主音。' :
           '。'+(s.matched ? '空心符头表示已经弹对。' : tip));
-      describe(label, (s.matched ? '还差 ' : g.grace ? '倚音 ' : '应弹 ') + remaining.map(name).join('  '), hint);
+      describe(label, (s.matched ? '还差 ' : g.grace ? '倚音 ' : '应弹 ') + remaining.map(spell).join('  '), hint);
       if (s.mistakes.length) {
-        canvas.setAttribute('aria-label', '左边应弹 '+g.notes.map(name).join('、')+'，右边实弹 '+played.map(name).join('、')+
-          '，还差 '+remaining.map(name).join('、'));
+        canvas.setAttribute('aria-label', '左边应弹 '+g.notes.map(spell).join('、')+'，右边实弹 '+played.map(spell).join('、')+
+          '，还差 '+remaining.map(spell).join('、'));
       }
       action('弹齐本组', () => play(remaining), 'main');
       action('试一个错音', () => {
@@ -288,6 +296,9 @@
         play([wrong]);
       });
       action(s.plain ? '恢复提示' : '只看谱表', () => tap(163,15), 'link');
+      if (!s.plain && (marks.length || s.unfolded)) {
+        action(s.unfolded ? '恢复八度线' : '展开八度线', () => tap(102,97), 'link');
+      }
       action('暂停', () => { if (s.plain) tap(100,80); tap(18,15); }, 'link');
     } else if (s.mode === 'paused') {
       describe('已暂停', '第 '+g.bar+' 小节', '本轮弹错 '+s.errors+' 次。继续后保留本组已经弹对的音。');
@@ -315,8 +326,8 @@
       action('重新连弹', () => tap(s.changes ? 90 : 155), s.changes ? '' : 'main');
     } else if (s.mode === 'issue') {
       const where = song.steps[s.group];
-      const issue = s.want === 255 ? '多弹了 '+name(s.got) : s.got === 255 ? '漏弹了 '+name(s.want) :
-                    '应弹 '+name(s.want)+'，实弹 '+name(s.got);
+      const issue = s.want === 255 ? '多弹了 '+name(s.got) : s.got === 255 ? '漏弹了 '+pitchLabel(where,s.want) :
+                    '应弹 '+pitchLabel(where,s.want)+'，实弹 '+name(s.got);
       describe('第 '+(s.cursor+1)+' / '+s.changes+' 处', issue, '第 '+where.bar+' 小节，第 '+where.beat+
         ' 拍'+(where.grace ? '倚音' : '')+(s.position < 0 ? '前' : s.position > 0 ? '后' : '')+'。重练时只检查本小节，原复盘会保留。');
       action('练本节', () => tap(s.changes===1 ? 163 : 94), 'main');

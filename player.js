@@ -46,6 +46,10 @@
   }
   function loadScore(score,builtin) {
     state.score=score;
+    el.unfold.hidden=!score.lines.some(l=>l.parts.some(p=>p.items.some(g=>g.octaves)));
+    el.unfold.setAttribute('aria-pressed','false');
+    el.unfold.textContent='展开八度线';
+    draw.setUnfolded(false);
     state.builtin=builtin;
     state.octave=score.grand?2:3;
     el.title.textContent=el.title.title=score.title;
@@ -344,6 +348,13 @@
     renderReview();
   }
   el.step.onclick=()=>{if (!stepping()) start('step');};
+  el.unfold.onclick=()=>{
+    const unfolded=el.unfold.getAttribute('aria-pressed')!=='true';
+    el.unfold.setAttribute('aria-pressed',String(unfolded));
+    el.unfold.textContent=unfolded?'恢复八度线':'展开八度线';
+    draw.setUnfolded(unfolded);
+    render();
+  };
   el.flow.onclick=()=>{if (stepping()) start('flow');};
   el.scope.onchange=()=>start(state.mode);
   el.version.onchange=()=>loadScore(demo(el.version.value==='grand'),true);

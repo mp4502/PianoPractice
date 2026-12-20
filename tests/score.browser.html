@@ -63,6 +63,42 @@ try{
   InkEngraver(review).review(high,comparison,comparison.issues[0],'低一个八度');
   assert(dashedBracket(review),'复盘缺少八度线');
   assert(InkScore.exportCard(high)===original,'显示八度线改变了导出内容');
+  const direction=(type,offset=0,staff=1,size=8)=>
+    '<direction><direction-type><octave-shift type="'+type+'" size="'+size+'"/></direction-type>'+
+    '<offset>'+offset+'</offset><staff>'+staff+'</staff></direction>';
+  const attrs='<attributes><key><fifths>2</fifths></key><staves>2</staves>'+
+    '<clef number="2"><sign>G</sign><line>2</line></clef></attributes>';
+  const reset='<attributes><key><fifths>0</fifths></key>'+
+    '<clef number="2"><sign>F</sign><line>4</line></clef></attributes>';
+  const annotated=score([
+    attrs+direction('down')+note('D6')+note('D6')+'<backup><duration>2</duration></backup>'+
+      note('B4','<staff>2</staff>')+note('A4','<staff>2</staff>'),
+    direction('continue')+direction('stop',1)+note('B5')+note('E6'),
+    reset+direction('up',0,2,15)+note('D2','<staff>2</staff>')+direction('stop',0,2,15)
+  ]);
+  const a=JSON.parse(InkScore.exportCard(annotated)).measures;
+  eq(a.map(m=>m.clefs||'GF'),['GG','GG','GF'],'双高音谱号或换谱号丢失');
+  eq(a.map(m=>m.fifths||[0,0]),[[2,2],[2,2],[0,0]],'调号未继承或重置');
+  eq(a.flatMap(m=>m.events.map(e=>e.octaves)),[[1,0],[1,0],[1,0],[0,0],[0,-2]],'八度线起止、换行或分谱表处理不正确');
+  eq(annotated.events.map(e=>e.notes),[[71,86],[69,86],[83],[88],[38]],'八度线改变了应弹琴键');
+  const stable=JSON.parse(InkScore.exportCard(score([note('D6')+note('F6','<chord/>')+note('D6')])));
+  eq(stable.measures[0].events.map(e=>e.octaves),[[1,0],[1,0]],'同小节的 D6 跳动了八度');
+  const view=InkEngraver(target),session=new InkPractice.Guide(annotated.events);
+  view.guide(annotated,session);
+  assert(dashedBracket(target),'原谱的显式 8va 被忽略');
+  view.setUnfolded(true);view.guide(annotated,session);
+  assert(!dashedBracket(target),'展开八度线没有还原实际音位');
+  view.setUnfolded(false);
+  for(const bad of [direction('down')+note('B5'),direction('stop')+note('A5'),
+      direction('down')+direction('up')+note('C6'),direction('down',0,1,22)+note('C6')]){
+    let message='';
+    try{score([bad]);}catch(e){message=e.message;}
+    assert(message.includes('八度线'),'损坏的八度移位指令未报错');
+  }
+  const flat=score(['<attributes><key><fifths>-1</fifths></key></attributes>'+
+    note('B4').replace('</step>','</step><alter>-1</alter>')+note('B4')]);
+  eq(flat.events.map(e=>e.notes),[[70],[71]],'调号不应二次改变音高');
+  eq(JSON.parse(InkScore.exportCard(flat)).measures[0].events[0].spell,'b','降 B 改写成了升 A');
   eq(score([note('A0')+note('C8','<chord/>')]).events[0].notes,[21,108],'钢琴两端的琴键应保留');
   for(const pitch of ['G0','D8']){
     let message='';
@@ -85,7 +121,8 @@ try{
   eq(m[2].events,[{beat:1,right:[81],left:[]}],'和弦中延音与新起音未分开');
   eq(linked.events.map(e=>e.time),[-.25,-.125,0,2],'倚音改变了主音的拍点');
   result.dataset.status='pass';
-  result.textContent='通过。下方依次为逐音、错八度对照、原谱和复盘。';
+  view.guide(high,new InkPractice.Guide(high.events));
+  result.textContent='通过。已核对谱号、调号、八度线、倚音和延音。下方依次为逐音、错八度对照、原谱和复盘。';
 }catch(e){
   result.dataset.status='fail';
   result.textContent=e.message;

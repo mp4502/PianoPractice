@@ -23,6 +23,7 @@ const state = () => {
   return JSON.parse(data.toString('utf8',offset,data.indexOf(0,offset)));
 };
 function tap(x, y = 175) {
+  frame(); // hit areas refer to the last view the user could actually see
   assert.equal(device.tap(x, y),1);
   frame();
 }
@@ -51,6 +52,13 @@ device.press(79,100);
 assert.equal(state().index,0);
 assert.equal(state().wrong,79);
 assert.deepEqual(state().octaves,[1,0]);
+const withOctave=frame();
+tap(101,92);
+assert(state().unfolded && state().wrong===79 && state().index===0);
+assert.deepEqual(state().octaves,[0,0]);
+assert(!frame().equals(withOctave));
+tap(101,92);
+assert(!state().unfolded && frame().equals(withOctave));
 device.press(91,300);
 device.press(95,315);
 assert.equal(state().index,1);
@@ -60,6 +68,32 @@ device.press(76,600);
 device.press(38,735);
 device.press(78,745);
 assert.equal(state().mode,'finished');
+const written=Buffer.from(JSON.stringify({version:1,title:'Clefs',bpm:72,measures:[
+  {number:1,time:[3,4],clefs:'GG',fifths:[2,2],events:[
+    {beat:1,right:[83],left:[71],octaves:[1,0]},
+    {beat:2,right:[88],left:[],octaves:[0,0]},
+    {beat:3,right:[],left:[70],spell:'b'}
+  ]}
+]}));
+new Uint8Array(device.memory.buffer,device.input(),written.length).set(written);
+assert.equal(device.load(3,written.length),1);
+assert.equal(device.beginAt(3),0);
+assert.equal(device.beginAt(0),1);
+assert.deepEqual(state().octaves,[1,0]);
+device.press(71,100);
+tap(100,94);
+assert.equal(state().matched,1);
+device.press(83,230);
+tap(100,94);
+assert.deepEqual(state().octaves,[0,0]);
+assert.equal(device.beginAt(2),1);
+assert.equal(state().total,1);
+assert.equal(state().at,2);
+assert.equal(state().matched,0);
+device.press(70,340);
+assert.equal(state().mode,'finished');
+tap(88);
+assert.equal(state().at,2);
 device.choose(1);
 tap(92);
 assert.equal(state().mode,'guide');

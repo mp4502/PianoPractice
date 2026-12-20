@@ -1,4 +1,5 @@
 #include "flow.h"
+#include "notation.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -255,9 +256,12 @@ flow_view_t flow_view(const flow_t *f, uint32_t cursor)
     if (cursor < v.summary.wrong + v.summary.missing + v.summary.extra) {
         v.cursor = cursor;
         v.issue = f->issues[cursor];
-        v.measure = f->steps[v.issue.group].measure;
-        v.beat = f->steps[v.issue.group].beat;
-        v.grace = f->steps[v.issue.group].grace;
+        const score_step_t *step = &f->steps[v.issue.group];
+        v.measure = step->measure;
+        v.beat = step->beat;
+        v.grace = step->grace;
+        for (unsigned i=0; i<step->count; ++i)
+            if (step->notes[i]==v.issue.want) v.want_alter = pitch_alter(step,i);
     }
     return v;
 }

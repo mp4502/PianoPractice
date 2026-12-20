@@ -1,5 +1,6 @@
 #include "panel.h"
 #include "staff.h"
+#include "notation.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -460,7 +461,7 @@ static void flow_screen(const panel_view_t *v)
         label(1, 88, 96, "应弹", true, true, true);
         label(103, 88, 96, "实弹", true, true, true);
         char pitch[6];
-        if (e->want != FLOW_NO_NOTE) pitch_name(pitch, e->want);
+        if (e->want != FLOW_NO_NOTE) spelled_name(pitch, e->want, v->flow.want_alter);
         label(1, 119, 96, e->want == FLOW_NO_NOTE ? "--" : pitch, false, true, true);
         if (e->got != FLOW_NO_NOTE) pitch_name(pitch, e->got);
         label(103, 119, 96, e->got == FLOW_NO_NOTE ? "--" : pitch, false, true, true);
@@ -514,14 +515,14 @@ static void flow_screen(const panel_view_t *v)
 
 // A full chord may be wider than the caption. In that case keep the
 // comparison on the staff and spell out just the keys needing attention.
-static bool pitch_line(char line[64], const uint8_t *pitches, unsigned n, uint16_t skip, int limit)
+static bool pitch_line(char line[64], const score_step_t *s, uint16_t skip, int limit)
 {
     unsigned count = 0;
     line[0] = 0;
-    for (unsigned i = 0; i < n; ++i) {
+    for (unsigned i = 0; i < s->count; ++i) {
         if (skip & (1u << i)) continue;
         char name[6];
-        pitch_name(name, pitches[i]);
+        spelled_name(name, s->notes[i], pitch_alter(s,i));
         if (count++) strcat(line, " ");
         strcat(line, name);
     }
@@ -535,11 +536,13 @@ static bool pitch_line(char line[64], const uint8_t *pitches, unsigned n, uint16
 static void comparison_labels(const guide_view_t *g, const score_step_t *played)
 {
     char left[64], right[64];
-    bool complete = pitch_line(left, g->target.notes, g->target.count, 0, 97) &&
-                    pitch_line(right, played->notes, played->count, 0, 81);
+    bool complete = pitch_line(left, &g->target, 0, 97) && pitch_line(right, played, 0, 81);
     if (!complete) {
-        pitch_line(left, g->target.notes, g->target.count, g->matched, 97);
-        pitch_line(right, g->wrong, g->wrong_count, 0, 81);
+        uint16_t accepted = 0;
+        for (unsigned i = 0; i < played->count; ++i)
+            if (!memchr(g->wrong, played->notes[i], g->wrong_count)) accepted |= 1u << i;
+        pitch_line(left, &g->target, g->matched, 97);
+        pitch_line(right, played, accepted, 81);
     }
     rounded(5, 165, 101, 34, 6, true);
     rounded(7, 167, 97, 30, 4, false);
@@ -592,7 +595,7 @@ static void guide_screen(const panel_view_t *v)
     int width = 0;
     for (unsigned i = 0; i < g->target.count; ++i) {
         if (g->matched & (1u << i)) continue;
-        pitch_name(names[n], g->target.notes[i]);
+        spelled_name(names[n], g->target.notes[i], pitch_alter(&g->target,i));
         if (n) width += glyph(' ', false)->width * 2;
         for (const char *p = names[n]; *p; ++p) width += glyph(*p, false)->width;
         ++n;
@@ -762,6 +765,11 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         return x < 60 ? ACT_PREV : x < 140 ? action : ACT_NEXT;
     }
     if (v->kind == VIEW_PLAIN || v->kind == VIEW_GUIDE_PLAIN) return ACT_PLAIN;
+    if (v->kind == VIEW_GUIDE && y >= 39 && y < 164) {
+        if (v->guide.unfolded) return ACT_OCTAVES;
+        staff_layout_t s = staff_target_layout(&v->guide.target, false);
+        if (s.upper_mark.octaves || s.lower_mark.octaves) return ACT_OCTAVES;
+    }
     if (v->kind == VIEW_STAFF || v->kind == VIEW_GUIDE) {
         if (y >= 39) return ACT_NONE;
         if (x < 64) return ACT_BACK;

@@ -781,7 +781,10 @@ static void handle_input(const panel_input_t *in)
         }
     } else if (guiding()) {
         if (cmd == ACT_BACK) pause_guide(NULL);
-        else if (cmd == ACT_PLAIN) {
+        else if (cmd == ACT_OCTAVES) {
+            guide_toggle_octaves(&guide);
+            present(current_view);
+        } else if (cmd == ACT_PLAIN) {
             present(current_view == VIEW_GUIDE ? VIEW_GUIDE_PLAIN : VIEW_GUIDE);
         }
     } else if (current_view == VIEW_CATALOG || current_view == VIEW_READING) {

@@ -4,6 +4,7 @@
 #include <stdio.h>
 
 enum { CARD_SCORE_MAX_BYTES = 512 * 1024, STEP_NOTES = 10 };
+enum { UPPER_F = 1, LOWER_G = 2 }; // departures from a G/F grand staff
 
 // One onset. A duplicated pitch across the two staves only needs one key.
 // Bit i of upper is set when notes[i] belongs to the score's upper staff.
@@ -12,6 +13,11 @@ typedef struct {
     uint16_t measure, upper;
     uint8_t count, notes[STEP_NOTES];
     bool grace; // separate attack just before the main note at the same beat
+    // Notation is independent of the MIDI numbers used by both matchers.
+    uint16_t flats, sharps; // spelling overrides, one bit per sorted pitch
+    uint8_t clefs;
+    int8_t fifths[2], octaves[2]; // upper, lower
+    bool planned; // source octave marks for this attack, including explicit zero
 } score_step_t;
 
 typedef struct {

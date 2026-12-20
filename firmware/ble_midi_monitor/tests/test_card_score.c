@@ -1,4 +1,5 @@
 #include "card_score.h"
+#include "notation.h"
 
 #include <assert.h>
 #include <string.h>
@@ -37,6 +38,23 @@ int main(void)
     assert(grace_score.groups == 3 && attacks[0].grace && attacks[1].grace && !attacks[2].grace);
     assert(attacks[0].notes[0] == 95 && attacks[0].beat == attacks[2].beat);
     assert(!fclose(grace_file));
+    // Optional notation metadata can precede or follow notes. Cb4 and
+    // B#4 must resolve to different staff steps than B3 and C5.
+    const char *written = START BAR
+        "{\"octaves\":[1,-1],\"spell\":\"bb#\",\"beat\":1,\"left\":[59],\"right\":[72,70]}"
+        "],\"clefs\":\"GG\",\"fifths\":[-2,3]}]}";
+    FILE *notes = tmpfile();
+    assert(notes && fputs(written, notes) >= 0);
+    rewind(notes);
+    assert(card_score_decode(notes, &grace_score, attacks, 3));
+    assert(!fclose(notes));
+    const score_step_t *s = &attacks[0];
+    assert(s->count==3 && s->upper==6 && s->clefs==LOWER_G);
+    assert(s->fifths[0]==-2 && s->fifths[1]==3 && s->planned);
+    assert(s->octaves[0]==1 && s->octaves[1]==-1);
+    assert(s->flats==3 && s->sharps==4);
+    assert(written_step(s,0)==35 && written_step(s,1)==41 && written_step(s,2)==41);
+    assert(key_alter(2,35)==1 && key_alter(-2,41)==-1);
     const char *bad[] = {
         "", "{}", "[]", GOOD "x",
         START BAR END, START BAR CHORD "," CHORD END,
@@ -48,6 +66,18 @@ int main(void)
         START BAR "{\"grace\":t rue,\"beat\":1,\"left\":[],\"right\":[90]}," CHORD END,
         START BAR "{\"grace\":true,\"beat\":1,\"right\":[90]}," CHORD END,
         START BAR "{\"beat\":1,\"left\":[],\"right\":[]}" END,
+        START BAR CHORD "],\"clefs\":\"G\"}]}",
+        START BAR CHORD "],\"clefs\":\"GC\"}]}",
+        START BAR CHORD "],\"clefs\":\"GF\",\"clefs\":\"GG\"}]}",
+        START BAR CHORD "],\"fifths\":[3,8]}]}",
+        START BAR CHORD "],\"fifths\":[- 1,0]}]}",
+        START BAR CHORD "],\"fifths\":[2]}]}",
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"octaves\":[0,-3]}" END,
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"octaves\":[0,1,2]}" END,
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[61],\"spell\":\"n\"}" END,
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"spell\":\"b\"}" END,
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"spell\":\"x\"}" END,
+        START BAR "{\"beat\":1,\"left\":[],\"right\":[60],\"spell\":\"nn\"}" END,
         START BAR "{\"beat\":1,\"left\":[60]}" END,
         START BAR "{\"beat\":1,\"left\":[60],\"left\":[],\"right\":[61]}" END,
         START BAR "{\"beat\":0,\"left\":[],\"right\":[60]}" END,

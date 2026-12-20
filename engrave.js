@@ -4,7 +4,9 @@
   function engraver(canvas) {
     const b=document.createElement('canvas');b.width=200;b.height=200;
     const g=b.getContext('2d',{willReadFrequently:true}), out=canvas.getContext('2d');
-    const {pitchOf}=root.InkScore;
+    const {pitchOf,accidentalFor}=root.InkScore;
+    let unfolded=false;
+    const shiftOf=item=>unfolded?0:(item?.octaves||0);
     const middle=sign=>sign==='G'?34:22;
     const yFor=(mid,sign,step)=>Math.round(mid+(middle(sign)-step)*4);
     function text(t,x,y,size=12,face='Arial, sans-serif',weight=600,align='left'){
@@ -41,17 +43,22 @@
       g.bezierCurveTo(x-4,y-14,x-6,y-11,x-7,y-6);g.fill();
       dot(x-4,y-7,3.1);dot(x+10,y-12,1.5);dot(x+10,y-4,1.5);
     }
-    function staff(mid,sign,meter,ending,scale=1){
+    const keyWidth=fifths=>Math.abs(fifths||0)*9;
+    function staff(mid,sign,meter,ending,scale=1,fifths=0){
       for(let n=-2;n<=2;n++)g.fillRect(6,Math.round(mid+n*8*scale),188,1);
       const y=Math.round(mid-16*scale),h=Math.round(32*scale)+1;
       for(const x of [6,193])g.fillRect(x,y,1,h);
       if(ending){g.fillRect(188,y,1,h);g.fillRect(192,y,3,h);}
       g.save();g.translate(7,mid);g.scale(scale,scale);
       if(sign==='G')clef(14,8,1.07);else bass(13,0);
+      const keyPos=fifths<0 ? (sign==='G'?[4,1,5,2,6,3,7]:[6,3,7,4,8,5,2])
+                            : (sign==='G'?[0,3,-1,2,5,1,4]:[2,5,1,4,7,3,6]);
+      for(let i=0;i<Math.abs(fifths);i++)accidental(31+i*9,(keyPos[i]-4)*4,Math.sign(fifths));
       g.restore();
       if(meter){
-        text(meter.num,42,mid-7*scale,18*scale,'Georgia,serif',700,'center');
-        text(meter.den,42,mid+9*scale,18*scale,'Georgia,serif',700,'center');
+        const mx=7+(35+keyWidth(fifths))*scale;
+        text(meter.num,mx,mid-7*scale,18*scale,'Georgia,serif',700,'center');
+        text(meter.den,mx,mid+9*scale,18*scale,'Georgia,serif',700,'center');
       }
     }
     function accidental(x,y,v){
@@ -85,7 +92,7 @@
       }
       if(!full && [3,1.5,.75,.375].includes(d))dot(x+8,y-3);
     }
-    function group(x,mid,sign,item,focus,plain=false){
+    function group(x,mid,sign,item,focus,plain=false,fifths=0){
       if(item?.rest){rest(x,mid,item.d,item.fullRest);return;}
       if(!item?.pitches?.length)return;
       const pitches=item.pitches.slice().sort((a,b)=>a.step-b.step);
@@ -100,7 +107,8 @@
         flip=adj&&!flip;previous=p.step;
         const cx=flip?x+(down?-8:8):x;
         for(let k=24;k<=Math.abs(y-mid);k+=8)g.fillRect(cx-8,mid+Math.sign(y-mid)*k,17,1);
-        if(p.alter || p.natural)accidental(Math.min(x,cx)-10,y,p.alter);
+        const acc=accidentalFor(p,fifths);
+        if(acc!==null)accidental(Math.min(x,cx)-10,y,acc);
         head(cx,y,!plain && d>=2);
         if(!plain && (p.held||p.tieStart)) {
           const side=down?-1:1;
@@ -140,17 +148,6 @@
       }
       out.putImageData(image,0,0);
       canvas.setAttribute('aria-label',alt);
-    }
-    // The sign covers a whole chord (or both columns of one comparison).
-    // The source pitches, MIDI note numbers and spelling are never mutated.
-    function octaveShift(sign,pitches) {
-      const steps=pitches.map(p=>p.step-middle(sign));
-      const high=Math.max(...steps),low=Math.min(...steps);
-      if(high>=19 && low>=9)return 2;
-      if(high>=10 && low>=0)return 1;
-      if(low<=-19 && high<=-9)return -2;
-      if(low<=-10 && high<=0)return -1;
-      return 0;
     }
     function shifted(item,octaves) {
       return item && octaves ? {...item,pitches:item.pitches.map(p=>({...p,step:p.step-7*octaves}))} : item;
@@ -210,19 +207,21 @@
       const positions=[];
       rows.forEach(({l,part},j)=>{
         const meter=l.first && (!j || l.num!==rows[0].l.num || l.den!==rows[0].l.den || score.grand);
-        const min=meter?67:53,span=173-min;
+        const width=Math.max(...l.parts.map(p=>keyWidth(p.fifths)));
+        const cap=Math.min(1,60/(43+width));
+        const min=Math.round(10+((meter?57:43)+width)*cap),span=176-min;
         const columns=part.items.map(item=>{
           const col=l.columns.indexOf(item.at);
           const x=l.columns.length===1?115:Math.round(min+span*col/(l.columns.length-1));
-          const octaves=octaveShift(part.sign,item.pitches);
+          const octaves=item.pitches.length?shiftOf(item):0;
           return {x,octaves,items:[shifted(item,octaves)]};
         });
         const top=rows.length===1?28:100*j+4,bottom=rows.length===1?172:100*j+96;
-        const row=fitRow(part.sign,columns,top,bottom);
+        const row=fitRow(part.sign,columns,top,bottom,cap);
         positions.push(row);
         if(!score.grand||!j)text(l.label+(l.first?'':'…'),9,top+9,12);
-        staff(row.mid,part.sign,meter?l:null,l.index===score.lines.length-1,row.scale);
-        for(const {x,items} of columns)drawColumn(x,row,()=>group(0,0,part.sign,items[0]));
+        staff(row.mid,part.sign,meter?l:null,l.index===score.lines.length-1,row.scale,part.fifths);
+        for(const {x,items} of columns)drawColumn(x,row,()=>group(0,0,part.sign,items[0],null,false,part.fifths));
         if(!part.items.length)rest(115,row.mid,4,true);
       });
       if(score.grand && rows.length===2)g.fillRect(6,positions[0].mid,1,positions[1].mid-positions[0].mid);
@@ -239,12 +238,12 @@
         const near=waiting.reduce((a,b)=>Math.abs(a.n-n)<=Math.abs(b.n-n)?a:b);
         const byPitch=parts.findIndex(p=>p.sign===(n>=60?'G':'F'));
         const staff=Math.abs(near.n-n)<=12 || byPitch<0 ? near.staff : byPitch;
-        played.push({...pitchOf(n,near.alter<0),staff});
+        played.push({...pitchOf(n,parts[staff].fifths<0 || near.alter<0),staff});
       }
-      function column(pitches,sign) {
+      function column(pitches,sign,fifths) {
         const notes=[];
         for(const p of pitches.sort((a,b)=>a.step-b.step)){
-          const y=yFor(0,sign,p.step),acc=p.alter||p.natural;
+          const y=yFor(0,sign,p.step),acc=accidentalFor(p,fifths)!==null;
           let x=0;
           for(const q of notes) {
             const dy=Math.abs(y-q.y);
@@ -255,21 +254,22 @@
         const width=Math.max(0,...notes.map(n=>n.x));
         return {notes,width};
       }
-      let rows=parts.map(({sign},i)=>{
+      let rows=parts.map(({sign,items,fifths},i)=>{
         const lists=[target,played].map(list=>list.filter(p=>p.staff===i));
-        const octaves=octaveShift(sign,lists.flat());
-        const cols=lists.map(pitches=>column(shifted({pitches},octaves).pitches,sign));
+        const octaves=lists[0].length ? shiftOf(items.find(g=>g.at===current.at)) : 0;
+        const cols=lists.map(pitches=>column(shifted({pitches},octaves).pitches,sign,fifths));
         const ys=cols.flatMap(c=>c.notes.map(p=>p.y));
         const above=Math.max(28,...ys.map(y=>12-y)),below=Math.max(29,...ys.map(y=>12+y));
-        return {sign,cols,above,below,octaves};
+        return {sign,cols,above,below,octaves,fifths};
       });
       if(rows.some(r=>r.octaves))rows=rows.filter(r=>r.cols.some(c=>c.notes.length));
       const height=rows.reduce((h,r)=>h+r.above+r.below,0)+12*(rows.length-1);
       const bands=rows.filter(r=>r.octaves).length*17;
-      const scale=Math.min(rows.length===1?1.75:1.33,(162-bands)/height);
+      const width=Math.max(...rows.map(r=>keyWidth(r.fifths)));
+      const scale=Math.min(rows.length===1?1.75:1.33,(162-bands)/height,75/(28+width));
       const divider=112;
       let top=(172-height*scale-bands)/2;
-      for(const {sign,cols,above,below,octaves} of rows) {
+      for(const {sign,cols,above,below,octaves,fifths} of rows) {
         if(octaves>0){octaveLine(octaves,35,184,top);top+=17;}
         const mid=Math.round(top+above*scale);
         const end=top+(above+below)*scale;
@@ -277,9 +277,9 @@
         top=end;
         if(octaves<0){octaveLine(octaves,35,184,top+3);top+=17;}
         top+=12*scale;
-        staff(mid,sign,null,false,scale);
+        staff(mid,sign,null,false,scale,fifths);
         cols.forEach(({notes,width},side)=>{
-          const start=side?divider+2:9+26*scale,end=side?192:divider-2;
+          const start=side?divider+2:9+(27+keyWidth(fifths))*scale,end=side?192:divider-2;
           const size=Math.min(scale,(end-start)/(width+32));
           const origin=(start+end-(width-8)*size)/2;
           for(const {x,y} of notes){
@@ -315,17 +315,17 @@
         const source=part.items.find(g=>g.at===current.at);
         const pitches=current.pitches.filter(p=>p.staff===i);
         const item=source ? {...source,pitches} : null;
-        return {sign:part.sign,item,octaves:octaveShift(part.sign,pitches)};
+        return {sign:part.sign,fifths:part.fifths,item,octaves:pitches.length?shiftOf(item):0};
       });
       if(rows.some(r=>r.octaves))rows=rows.filter(r=>r.item?.pitches.length);
-      rows.forEach(({sign,item,octaves},i)=>{
+      rows.forEach(({sign,item,octaves,fifths},i)=>{
         const single=rows.length===1,top=single?8:i*100+3,bottom=single?192:i*100+97;
         const note=shifted(item,octaves);
         const row=fitRow(sign,[{x:109,octaves:0,items:[note]}],top+(octaves>0?20:0),
-          bottom-(octaves<0?20:0),single?1.65:1.27);
+          bottom-(octaves<0?20:0),Math.min(single?1.65:1.27,80/(28+keyWidth(fifths))));
         octaveLine(octaves,57,164,octaves>0?top+7:bottom-21);
-        staff(row.mid,sign,null,false,row.scale);
-        drawColumn(109,row,()=>group(0,0,sign,note));
+        staff(row.mid,sign,null,false,row.scale,fifths);
+        drawColumn(109,row,()=>group(0,0,sign,note,null,false,fifths));
         if(note?.pitches.length && note.pitches.every(p=>matched.includes(p.n))){
           drawColumn(160,row,()=>{line(-6,0,-2,4,2.4);line(-2,4,6,-6,2.4);});
         }
@@ -352,7 +352,8 @@
         ((issue.shift>0?'+':'')+issue.shift+' ms');
       text(tag,190,111,12,'"Noto Sans CJK SC",sans-serif',600,'right');
       const pairs=columns.map((r,j)=>{
-        const x=columns.length===1?114:Math.round(56+j*119/(columns.length-1));
+        const min=56+Math.round(.82*keyWidth(st.fifths));
+        const x=columns.length===1?Math.max(114,min):Math.round(min+j*(175-min)/(columns.length-1));
         const original=r.a?.pitches.filter(p=>p.staff===hand)||[];
         const source=r.a?st.items.find(g=>g.at===r.a.at):null;
         const played=[];
@@ -360,9 +361,9 @@
           const match=r.a?.pitches.find(p=>p.n===n);
           const change=r.edits.find(e=>e.got===n);
           if((match?.staff??partOf(r,change||{}))!==hand)continue;
-          played.push(match||pitchOf(n,original.some(q=>q.alter<0)));
+          played.push(match||pitchOf(n,st.fifths<0||original.some(q=>q.alter<0)));
         }
-        const octaves=octaveShift(sign,[...original,...played]);
+        const octaves=shiftOf(source);
         const item=source?{...source,pitches:original}:null;
         const items=[shifted(item,octaves),shifted({pitches:played},octaves)];
         return {x,octaves,items,highlight:r===target};
@@ -370,17 +371,17 @@
       // A shared scale and octave mark keep the performed interval visible.
       const top=fitRow(sign,pairs,20,91);
       const bottom=fitRow(sign,pairs,117,188);
-      staff(top.mid,sign,null,false,top.scale);
-      staff(bottom.mid,sign,null,false,bottom.scale);
+      staff(top.mid,sign,null,false,top.scale,st.fifths);
+      staff(bottom.mid,sign,null,false,bottom.scale,st.fifths);
       g.fillRect(7,98,186,1);
       const timed=issue.shift!=null;
       for(const {x,items:[item,played],highlight} of pairs){
         drawColumn(x,top,()=>{
-          if(item)group(0,0,sign,item,highlight?(timed?item.pitches[0]?.n:issue.want):null);
+          if(item)group(0,0,sign,item,highlight?(timed?item.pitches[0]?.n:issue.want):null,false,st.fifths);
           if(highlight && issue.type==='extra' && !item)mark(0,0,true);
         });
         drawColumn(x,bottom,()=>{
-          group(0,0,sign,played,highlight?(timed?played.pitches[0]?.n:issue.got):null,true);
+          group(0,0,sign,played,highlight?(timed?played.pitches[0]?.n:issue.got):null,true,st.fifths);
           if(highlight && issue.type==='miss'){
             const step=item?.pitches.find(p=>p.n===issue.want)?.step??middle(sign);
             mark(0,yFor(0,sign,step),true);
@@ -392,7 +393,7 @@
       }
       finish('上行是原谱，下行是实弹。'+desc);
     }
-    return {guide,practice,review};
+    return {guide,practice,review,setUnfolded(value){unfolded=!!value;}};
   }
   root.InkEngraver=engraver;
 })(globalThis);

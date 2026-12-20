@@ -61,7 +61,7 @@ static void test_actual_keys(void)
     assert(pair.played.count == 2 && pair.matched == 1);
     assert(pair.played.notes[0] == 48 && pair.played.notes[1] == 66);
     assert(pair.expected.pitch[0].y == pair.actual.pitch[0].y);
-    assert(pair.actual.pitch[1].sharp && pair.actual.pitch[1].y < pair.expected.pitch[1].y);
+    assert(pair.actual.pitch[1].accidental == ACC_SHARP && pair.actual.pitch[1].y < pair.expected.pitch[1].y);
     for (unsigned i = 0; i < 2; ++i) {
         for (unsigned side = 0; side < 2; ++side) {
             staff_pitch_t p = (side ? pair.actual : pair.expected).pitch[i];

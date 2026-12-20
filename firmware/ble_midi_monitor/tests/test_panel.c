@@ -142,15 +142,15 @@ static void test_staff(void)
 {
     live_snapshot_t group = {.notes = {43,50,57,60,64,66,67,77}, .count = 8, .total = 8};
     staff_layout_t s = staff_layout(&group, false);
-    assert(!s.pitch[2].treble && s.pitch[3].treble);
-    assert(s.pitch[0].y == s.bass_y + 4*s.gap);    // G2
-    assert(s.pitch[1].y == s.bass_y + 2*s.gap);    // D3
-    assert(s.pitch[2].y == s.bass_y);              // A3
-    assert(s.pitch[3].y == s.treble_y + 5*s.gap);  // C4, first ledger line below
-    assert(s.pitch[4].y == s.treble_y + 4*s.gap);  // E4
-    assert(s.pitch[5].sharp && s.pitch[5].y == s.treble_y + 7*s.gap/2);
-    assert(s.pitch[6].y == s.treble_y + 3*s.gap);  // G4
-    assert(s.pitch[7].y == s.treble_y);            // F5
+    assert(!s.pitch[2].upper && s.pitch[3].upper);
+    assert(s.pitch[0].y == s.lower_y + 4*s.gap);    // G2
+    assert(s.pitch[1].y == s.lower_y + 2*s.gap);    // D3
+    assert(s.pitch[2].y == s.lower_y);              // A3
+    assert(s.pitch[3].y == s.upper_y + 5*s.gap);  // C4, first ledger line below
+    assert(s.pitch[4].y == s.upper_y + 4*s.gap);  // E4
+    assert(s.pitch[5].accidental == ACC_SHARP && s.pitch[5].y == s.upper_y + 7*s.gap/2);
+    assert(s.pitch[6].y == s.upper_y + 3*s.gap);  // G4
+    assert(s.pitch[7].y == s.upper_y);            // F5
     char name[6];
     pitch_name(name, 1);
     assert(strcmp(name, "C#-1") == 0);
@@ -163,7 +163,7 @@ static void test_staff(void)
         for (int key = 0; key < 128; ++key) {
             group = (live_snapshot_t){.notes = {key}, .count = 1, .total = 1};
             s = staff_layout(&group, plain);
-            assert(s.pitch[0].treble == (key >= 60));
+            assert(s.pitch[0].upper == (key >= 60));
             assert(s.pitch[0].y >= (plain ? 2 : 31) && s.pitch[0].y <= (plain ? 197 : 162));
             uint8_t pixels[PANEL_BYTES + 2];
             memset(pixels, 0xff, sizeof(pixels));
@@ -259,7 +259,7 @@ static void test_lesson(void)
     v.guide.wrong_count = 0;
     v.guide.target = (score_step_t){.measure = 3, .count = 2, .notes = {57,64}, .upper = 1};
     staff_layout_t s = staff_target_layout(&v.guide.target, false);
-    assert(s.pitch[0].treble && !s.pitch[1].treble && s.pitch[0].y < s.pitch[1].y);
+    assert(s.pitch[0].upper && !s.pitch[1].upper && s.pitch[0].y < s.pitch[1].y);
     check_frame(&v);
     v.guide.target = (score_step_t){.measure = 4, .count = 10, .upper = 0x3e0,
         .notes = {37,39,42,44,46,61,63,66,68,70}};
@@ -349,8 +349,8 @@ static void check_comparison(const guide_view_t *v, bool plain)
     staff_comparison_t pair = staff_compare_layout(v, plain);
     int gap = pair.actual.gap;
     assert(pair.expected.gap == gap && gap >= 3);
-    assert(pair.expected.treble_y == pair.actual.treble_y);
-    assert(pair.expected.bass_y == pair.actual.bass_y);
+    assert(pair.expected.upper_y == pair.actual.upper_y);
+    assert(pair.expected.lower_y == pair.actual.lower_y);
     for (int right = 0; right < 2; ++right) {
         unsigned count = right ? pair.played.count : v->target.count;
         const staff_layout_t *s = right ? &pair.actual : &pair.expected;
@@ -382,11 +382,11 @@ static void test_comparison(void)
     }
     g->wrong[0] = 59;
     staff_comparison_t p = staff_compare_layout(g, false);
-    assert(p.actual.pitch[0].treble && p.actual.pitch[0].y > p.expected.pitch[0].y);
+    assert(p.actual.pitch[0].upper && p.actual.pitch[0].y > p.expected.pitch[0].y);
     g->wrong[0] = 61;
     p = staff_compare_layout(g, false);
     assert(p.expected.pitch[0].y == p.actual.pitch[0].y);
-    assert(!p.expected.pitch[0].sharp && p.actual.pitch[0].sharp);
+    assert(p.expected.pitch[0].accidental == ACC_NONE && p.actual.pitch[0].accidental == ACC_SHARP);
     check_frame(&v);
     g->wrong[0] = 72;
     p = staff_compare_layout(g, false);
@@ -404,7 +404,7 @@ static void test_comparison(void)
     g->wrong_count = 1;
     g->wrong[0] = 47;
     p = staff_compare_layout(g, false);
-    assert(p.matched == 2 && p.played.notes[0] == 47 && !p.actual.pitch[0].treble);
+    assert(p.matched == 2 && p.played.notes[0] == 47 && !p.actual.pitch[0].upper);
     assert(p.expected.pitch[1].y == p.actual.pitch[1].y);
     check_frame(&v);
     g->target = (score_step_t){.measure=4, .count=10, .upper=0x3e0,
@@ -422,11 +422,11 @@ static void test_comparison(void)
         .target={.measure=1, .count=2, .notes={91,95}, .upper=3},
         .wrong_count=1, .wrong={93}, .matched=1};
     p = staff_compare_layout(g, false);
-    assert(p.expected.visible == STAFF_TREBLE && p.actual.visible == STAFF_TREBLE);
+    assert(p.expected.visible == STAFF_UPPER && p.actual.visible == STAFF_UPPER);
     assert(p.expected.gap == 10 && p.expected.pitch[0].y == p.actual.pitch[0].y);
     assert(p.expected.upper_mark.octaves == 1 && p.actual.upper_mark.octaves == 1);
-    assert(p.expected.pitch[1].y == p.expected.treble_y - 3*p.expected.gap/2);
-    assert(p.expected.pitch[0].y == p.expected.treble_y - p.expected.gap/2);
+    assert(p.expected.pitch[1].y == p.expected.upper_y - 3*p.expected.gap/2);
+    assert(p.expected.pitch[0].y == p.expected.upper_y - p.expected.gap/2);
     check_comparison(g, false);
     g->wrong[0] = 38;
     p = staff_compare_layout(g, false);
@@ -435,7 +435,7 @@ static void test_comparison(void)
     g->target = (score_step_t){.measure=1, .count=2, .notes={21,23}};
     g->wrong[0] = 24;
     p = staff_compare_layout(g, false);
-    assert(p.actual.visible == STAFF_BASS);
+    assert(p.actual.visible == STAFF_LOWER);
     check_comparison(g, false);
     // A deliberately impossible hand crossing plus the MIDI range limits.
     *g = (guide_view_t){.total=1,
@@ -452,6 +452,52 @@ static bool black(const uint8_t *image, int x, int y)
     return !(image[(y*PANEL_WIDTH + x)/8] & (0x80 >> (x%8)));
 }
 
+static void test_source_notation(void)
+{
+    // Same written B4 in the centre of two G staves. The upper hand
+    // actually plays B5, even though it needs no automatic octave shift.
+    panel_view_t v = {.kind=VIEW_GUIDE, .connected=true, .guide={.total=2,
+        .target={.measure=1, .count=2, .notes={71,83}, .upper=2,
+                 .clefs=LOWER_G, .fifths={2,2}, .octaves={1,0}, .planned=true}}};
+    score_step_t *step = &v.guide.target;
+    assert(panel_tap(&v,111,98)==ACT_OCTAVES);
+    for (int plain=0; plain<=1; ++plain) {
+        staff_layout_t s = staff_target_layout(step,plain);
+        assert(s.visible==STAFF_BOTH && s.clefs==LOWER_G);
+        assert(s.upper_mark.octaves==1 && !s.lower_mark.octaves);
+        assert(s.pitch[0].y==s.lower_y+2*s.gap && s.pitch[1].y==s.upper_y+2*s.gap);
+        uint8_t image[PANEL_BYTES];
+        memset(image,255,sizeof image);
+        staff_target(image,step,0,plain);
+        for (int dy=0;dy<4*s.gap;dy++) for (int x=10;x<15+4*s.gap;x++)
+            assert(black(image,x,s.upper_y+dy)==black(image,x,s.lower_y+dy));
+    }
+    check_frame(&v);
+    // A key-signature F# has no local sharp. A wrongly played F must have
+    // a natural at the very same position and must not remove the 8va.
+    *step=(score_step_t){.measure=2,.count=1,.notes={78},.upper=1,.fifths={2,2},
+                         .octaves={1,0},.planned=true};
+    v.guide.wrong_count=1;
+    v.guide.wrong[0]=77;
+    staff_comparison_t c=staff_compare_layout(&v.guide,false);
+    assert(c.expected.upper_mark.octaves==1 && c.actual.upper_mark.octaves==1);
+    assert(c.expected.pitch[0].y==c.actual.pitch[0].y);
+    assert(c.expected.pitch[0].accidental==ACC_NONE && c.actual.pitch[0].accidental==ACC_NATURAL);
+    check_frame(&v);
+    *step=(score_step_t){.measure=3,.count=1,.notes={88},.upper=1,.planned=true};
+    assert(staff_target_layout(step,false).upper_mark.octaves==0);
+    *step=(score_step_t){.measure=4,.count=1,.notes={70},.upper=1,.flats=1};
+    staff_layout_t flat=staff_target_layout(step,false);
+    assert(flat.pitch[0].y==flat.upper_y+2*flat.gap);
+    assert(flat.pitch[0].accidental==ACC_FLAT);
+    step->fifths[0]=-1;
+    assert(staff_target_layout(step,false).pitch[0].accidental==ACC_NONE);
+    char name[6];
+    spelled_name(name,70,-1);assert(!strcmp(name,"Bb4"));
+    spelled_name(name,60,1);assert(!strcmp(name,"B#3"));
+    spelled_name(name,59,-1);assert(!strcmp(name,"Cb4"));
+}
+
 static void test_octave_lines(void)
 {
     // A one-octave marking moves a whole chord by seven diatonic steps,
@@ -463,7 +509,7 @@ static void test_octave_lines(void)
     for (int plain=0; plain<=1; ++plain) {
         staff_layout_t s = staff_target_layout(target, plain);
         assert(s.upper_mark.octaves == 1 && !s.lower_mark.octaves);
-        assert(s.visible == STAFF_TREBLE && s.pitch[1].y < s.pitch[0].y);
+        assert(s.visible == STAFF_UPPER && s.pitch[1].y < s.pitch[0].y);
         assert(s.upper_mark.y >= (plain ? 2 : 31));
         assert(s.upper_mark.y + 14 < s.pitch[1].y);
         memset(pixels, 255, sizeof pixels);
@@ -471,7 +517,7 @@ static void test_octave_lines(void)
         int y = s.upper_mark.y + 2;
         assert(black(pixels,165,y) && black(pixels,165,y+7));
         assert(black(pixels,156,y) && !black(pixels,159,y)); // dash and gap
-        assert(black(pixels,s.pitch[0].x-8,s.treble_y-s.gap));
+        assert(black(pixels,s.pitch[0].x-8,s.upper_y-s.gap));
         assert(target->notes[0] == 91 && target->notes[1] == 95);
     }
     check_frame(&v);
@@ -487,7 +533,7 @@ static void test_octave_lines(void)
     v.guide.wrong_count = 0;
     *target = (score_step_t){.measure=2,.count=2,.notes={21,24}};
     staff_layout_t low = staff_target_layout(target,false);
-    assert(low.visible == STAFF_BASS && low.lower_mark.octaves == -1);
+    assert(low.visible == STAFF_LOWER && low.lower_mark.octaves == -1);
     assert(low.lower_mark.y > low.pitch[0].y && low.lower_mark.y+14 <= 163);
     check_frame(&v);
     *target = (score_step_t){.measure=3,.count=2,.notes={38,108},.upper=2};
@@ -521,6 +567,7 @@ int main(int argc, char **argv)
     test_flow();
     test_comparison();
     test_octave_lines();
+    test_source_notation();
     if (!preview) {
         puts("Panel tests passed");
     }

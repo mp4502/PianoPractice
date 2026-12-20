@@ -61,11 +61,29 @@ static void begin_guide(bool restart)
 {
     if (restart) {
         if (view.drill) guide_measure(&guide, library[selected], flow_view(recording, cursor).issue.group);
-        else guide_begin(&guide, library[selected]);
+        else {
+            unsigned first = guide.first;
+            guide_begin(&guide, library[selected]);
+            guide.first = first;
+            guide.view.total -= first;
+            guide.view.target = library[selected]->steps[first];
+        }
     }
     view.kind = VIEW_GUIDE;
     view.reason = NULL;
     view.paused = false;
+}
+
+// Optional browser-side score navigation. This starts a fresh practice
+// range. Never send synthetic note presses for skipped material.
+EXPORT("beginAt") int begin_at(unsigned group)
+{
+    const lesson_t *lesson = library[selected];
+    if (!lesson || group >= lesson->score.groups || view.kind == VIEW_FLOW) return 0;
+    choose(selected);
+    guide.first = group;
+    begin_guide(true);
+    return 1;
 }
 
 EXPORT("press") void press(unsigned note, uint32_t ms)
@@ -117,6 +135,7 @@ EXPORT("tap") int tap(unsigned x, unsigned y)
         }
     } else if (view.kind == VIEW_GUIDE || view.kind == VIEW_GUIDE_PLAIN) {
         if (cmd == ACT_PLAIN) view.kind = view.kind == VIEW_GUIDE ? VIEW_GUIDE_PLAIN : VIEW_GUIDE;
+        else if (cmd == ACT_OCTAVES) guide_toggle_octaves(&guide);
         else if (cmd == ACT_BACK) {
             view.kind = VIEW_LESSON;
             view.paused = true;
@@ -177,10 +196,10 @@ EXPORT("state") const char *state(void)
     }
     snprintf(json, sizeof(json),
              "{\"mode\":\"%s\",\"song\":%u,\"plain\":%d,\"drill\":%d,\"index\":%u,\"total\":%u,"
-             "\"at\":%u,\"matched\":%u,\"wrong\":%d,\"mistakes\":[%s],\"octaves\":[%d,%d],\"errors\":%u,\"cursor\":%u,\"group\":%u,"
+             "\"at\":%u,\"matched\":%u,\"wrong\":%d,\"mistakes\":[%s],\"octaves\":[%d,%d],\"unfolded\":%d,\"errors\":%u,\"cursor\":%u,\"group\":%u,"
              "\"want\":%u,\"got\":%u,\"position\":%d,\"changes\":%u,\"played\":%u,\"error\":\"%s\"}",
              mode, selected, view.kind==VIEW_GUIDE_PLAIN, view.drill, (unsigned)g->index,
-             (unsigned)g->total, (unsigned)(guide.first+g->index), g->matched, guide_wrong(g), mistakes, upper, lower,
+             (unsigned)g->total, (unsigned)(guide.first+g->index), g->matched, guide_wrong(g), mistakes, upper, lower, g->unfolded,
              (unsigned)g->errors, cursor, info.issue.group, info.issue.want, info.issue.got,
              info.issue.position, (unsigned)(info.summary.wrong+info.summary.missing+info.summary.extra),
              info.summary.played, view.reason ? view.reason : "");
