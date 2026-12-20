@@ -1,10 +1,25 @@
-# 谱架 · 逐音练习与触摸选曲
+# 谱架 · 手机传谱与逐音练习
 
-**版本 0.6.0**　适用微雪 ESP32-S3-Touch-ePaper-1.54 V2。连接蓝牙 MIDI 乐器后，可以从 SD 卡曲库点选曲目进行逐音练习，也可直接弹琴进入自由练习。日常使用无需电脑或串口。
+**版本 0.7.0**　适用微雪 ESP32-S3-Touch-ePaper-1.54 V2。可以从手机向 SD 卡传谱。连接蓝牙 MIDI 乐器后，可以从 SD 卡曲库点选曲目进行逐音练习，也可直接弹琴进入自由练习。日常使用无需电脑或串口。
 
-![曲库、开始逐音练习、首组、部分弹对、弹错和练习完成](preview.png)
+![曲库、热点、选曲、首组、弹错和练习完成](preview.png)
 
-上图由固件的 200 × 200 单色画面放大生成，乐器和演奏数据来自模拟输入。0.6.0 已通过 ESP-IDF 5.5.2、5.5.6 编译和主机模拟测试，尚未烧录。此前只在板上确认过 0.3.0 启动。实卡挂载、屏幕方向、触点、刷新速度、残影、电池供电和实琴 MIDI 接收仍需验证。
+上图由固件的 200 × 200 单色画面放大生成，乐器和演奏数据来自模拟输入。0.7.0 已通过 ESP-IDF 5.5.2、5.5.6 编译和主机模拟测试，尚未烧录。此前只在板上确认过 0.3.0 启动。手机连接热点、Wi-Fi 和蓝牙同时运行、实卡读写、屏幕方向、触点、刷新速度、残影、电池供电和实琴 MIDI 接收仍需验证。
+
+## 用手机传谱
+
+1. 关机插入 FAT32 卡，开机等扫描结束。点「曲库」→「传谱」。可先传谱再连琴。空卡也可使用，首次成功写入时会建立 `/scores` 目录。
+2. 手机连接墨水屏显示的 `Piano-xxxx` 热点，按原样输入 12 位密码。若手机提示没有互联网，请选择保持连接。在浏览器地址栏输入屏幕上的完整地址，默认是 `http://192.168.4.1`。每次开启都会更换热点名和密码，图中仅为示例。
+3. 点「选择乐谱」，选一个 MusicXML、MXL 或谱架导出的 JSON。在浏览器本地完成转换，确认曲名、音组数和速度，点「传到谱架」。若已有同名曲谱，先改名。一个源文件不超过 6 MB，转换后的单首 JSON 和直接选用的 JSON 均不超过 512 KiB。
+4. 看到「已存入 SD 卡」后可以继续传下一首。传完点墨水屏「完成并返回」，等曲库重新读完再选曲。传输和重读过程中请勿断电或拔卡，换卡前关机。
+
+[查看手机页面预览](phone-preview.png)
+
+热点只在手动进入传谱页后开启，使用 WPA2 密码，一次连接一台设备，5 分钟后关闭。退出传谱或已连接的琴断线也会关闭热点。仅在自己的设备间使用这个本地 HTTP 页面。热点不连接家庭网络，页面无需访问互联网。会话结束后，先前的密码和网页会话均失效。
+
+- 若中途断开或没有收到结果，重新进入传谱并刷新曲库，检查曲名是否已出现。完整接收并校验后才开始写卡。如果已在写卡，退出时会先等待本次写入结束。
+- 曲库到达 32 首、扫描了 64 个候选文件或列表被截断时，先在电脑上整理文件。网页仅新增曲谱。设备使用未占用的 `PP001.json` 等文件名。写临时文件并读回核对后再改名，已有文件不覆盖。意外断电可能留下 `.tmp` 文件，曲库会忽略它们。
+- 若热点无法启动，先检查卡能否读写，再尝试重新开启。长谱在缺少 PSRAM 时可能无法传输，可以先在电脑上复制曲谱。
 
 ## 逐音练习
 
@@ -30,8 +45,8 @@
 
 | 设备提示 | 处理方法 |
 | --- | --- |
-| 未能打开 SD 卡 | 检查插卡情况和 FAT32 文件系统。固件不会自动格式化或写入卡。 |
-| 未找到曲库 | 确认根目录含 `scores` 文件夹，避免多套一层 `sdcard`。 |
+| 未能打开 SD 卡 | 检查插卡情况和 FAT32 文件系统。固件不会自动格式化卡。 |
+| 未找到曲库 | 点「传谱」添加第一首，或将 `scores` 文件夹复制到卡的根目录。 |
 | 曲库为空 | 请把文件放在 `scores` 的第一层。忽略子目录、点号开头的文件和其他扩展名。 |
 | 没有可读曲谱 / 跳过若干份 | 检查是否为网页导出的 v1 文件。混有损坏文件时保留可读曲目。 |
 | 读卡失败 | 返回后关机，检查卡和文件是否可读。旧列表会被清空。 |
@@ -103,14 +118,16 @@
 
 ## 编译与测试
 
-从仓库或预编译包的顶层目录进入 `firmware/ble_midi_monitor`。第一条命令在安装 C 编译器的 Linux 主机上测试 MIDI 解码、选琴、按键与踏板、刷新时机、触控、曲谱格式、目录扫描和最终画面。测试读取随附示例，覆盖按键顺序、重复音、声部交叉、未弹齐的和弦和损坏文件。无需真实 SD 卡。第二条在已激活的 ESP-IDF 5.5 环境里编译 ESP32-S3 固件。两条命令都不写入开发板。
+从仓库或预编译包的顶层目录进入 `firmware/ble_midi_monitor`。第一条命令在安装 C 编译器的 Linux 主机上测试 MIDI 解码、选琴、按键与踏板、刷新时机、触控、曲谱格式、目录扫描和最终画面。测试读取随附示例，覆盖按键顺序、重复音、声部交叉、未弹齐的和弦、损坏文件、重复传谱与临时文件冲突。无需真实 SD 卡。第二条在已激活的 ESP-IDF 5.5 环境里编译 ESP32-S3 固件。两条命令都不写入开发板。
 
 ```sh
 sh tests/run.sh
-idf.py -B build-guide -D SDKCONFIG="$PWD/build-guide/sdkconfig" build
+idf.py -B build-transfer -D SDKCONFIG="$PWD/build-transfer/sdkconfig" build
 ```
 
-单独的构建目录可以避免旧版本 sdkconfig 遮盖新默认值。微雪 V2 的八线 PSRAM 配置参考[出厂项目](https://github.com/waveshareteam/ESP32-S3-ePaper-1.54/blob/main/02_Example/ESP-IDF/V2/11_FactoryProgram/sdkconfig.defaults)。只在选曲成功后保存该曲的起音组。若外部内存不可用，短曲可使用最多 32 KiB 的内部内存，长曲会提示缩短曲谱。
+请保留仓库原有目录结构，固件会嵌入顶层的 `score.js` 和 `compare.js`。单独的构建目录可以避免旧版本 sdkconfig 遮盖新默认值。**从 0.7.0 起使用 1500 KiB 的单应用分区**，0.6.0 及更早版本的 1 MiB 分区放不下带热点的应用。升级时使用同一包内的引导程序、分区表和应用。
+
+微雪 V2 的八线 PSRAM 配置参考[出厂项目](https://github.com/waveshareteam/ESP32-S3-ePaper-1.54/blob/main/02_Example/ESP-IDF/V2/11_FactoryProgram/sdkconfig.defaults)。只在选曲成功后保存该曲的起音组。若外部内存不可用，短曲可使用最多 32 KiB 的内部内存，长曲会提示缩短曲谱。
 
 本机用 ESP-IDF 5.5.2 编译，预编译包使用 Linux 上的 ESP-IDF 5.5.6。默认关闭 MIDI 串口调试。需要跟踪按键、力度和踏板时，可以在 `idf.py menuconfig` 的 `PianoPractice BLE MIDI` 中打开 `PIANO_SERIAL_DEBUG`，重新编译。固件不接受串口选琴命令。
 
@@ -121,7 +138,7 @@ idf.py -B build-guide -D SDKCONFIG="$PWD/build-guide/sdkconfig" build
 **从源码烧录**
 
 ```sh
-idf.py -B build-guide -D SDKCONFIG="$PWD/build-guide/sdkconfig" -p /dev/ttyACM0 flash
+idf.py -B build-transfer -D SDKCONFIG="$PWD/build-transfer/sdkconfig" -p /dev/ttyACM0 flash
 ```
 
 **预编译包**　从解压后的顶层目录开始，使用 esptool 4.x，保留 `flash/` 的子目录结构。以下命令先核对各文件的 SHA-256，全部通过后才会写入。
@@ -134,6 +151,8 @@ python -m esptool --chip esp32s3 --port /dev/ttyACM0 -b 460800 write_flash "@fla
 
 ## 对照源码学习
 
+- [临时热点与 HTTP 服务](main/transfer.c)使用 [ESP-IDF Wi-Fi](https://docs.espressif.com/projects/esp-idf/en/v5.5.2/esp32s3/api-reference/network/esp_wifi.html) 和 [HTTP Server](https://docs.espressif.com/projects/esp-idf/en/v5.5.2/esp32s3/api-reference/protocols/esp_http_server.html)。[手机页面](main/transfer.js)先读曲库，再按用户确认提交 JSON。服务检查当前地址、来源、会话标识、类型和长度。
+- [曲谱写入](main/score_store.c)复用读卡解析器。传谱期间 HTTP 任务独占已挂载的目录，关闭网页服务后 SD 任务才会卸载卡。[写卡测试](tests/test_score_store.c)验证错误输入、同名冲突和写后重新加载。
 - [选曲加载](main/lesson.c)根据目录摘要分配内存，重开文件并验证组数、曲名、速度和小节数。[曲谱读取器](main/card_score.c)扫描目录时只取摘要，选中后才读入该曲音高和上下行分配。
 - [按键提取](main/keys.c)先验证整包 BLE MIDI，按顺序提取力度非零的按键。弹奏事件使用有序队列，每轮带独立编号，旧按键不会推进新练习。自由练习的屏幕快照仍可合并。
 - [逐音判定](main/guide.c)用每组至多 10 位的掩码保存已经弹对的音。[测试](tests/test_guided_flow.c)从原始通知一路核对到屏幕实心、空心符头。

@@ -90,9 +90,12 @@ static uint32_t take;
 static bool paused, needs_refresh;
 static int64_t last_guide_draw;
 static const char *lesson_message;
+static uint32_t transfer_id;
+static transfer_info_t network;
 
 typedef struct {
     uint32_t generation;
+    bool share, cancel;
     unsigned number; // zero scans the directory, otherwise a one-based catalog index
 } card_request_t;
 
@@ -100,6 +103,8 @@ typedef struct {
     uint32_t generation;
     lesson_status_t status;
     lesson_t *song;
+    enum { SHARE_NONE, SHARE_READY, SHARE_ERROR, SHARE_EXPIRED } share;
+    transfer_info_t network;
 } card_result_t;
 
 // The host does not access the catalog during a scan. Loading a selected
@@ -109,7 +114,9 @@ static void card_task(void *arg)
     card_request_t request;
     for (;;) {
         if (xQueueReceive(card_requests, &request, portMAX_DELAY) != pdTRUE) continue;
+        if (request.cancel) continue;
         card_result_t result = {.generation = request.generation};
+        if (request.share) result.share = SHARE_ERROR;
         esp_err_t rc = sd_card_mount();
         if (rc == ESP_OK) {
             if (request.number) {
@@ -117,6 +124,19 @@ static void card_task(void *arg)
                                             &library.entries[request.number-1], &result.song);
             } else {
                 catalog_scan(SD_MOUNT_PATH "/scores", &library);
+                card_request_t next;
+                if (request.share && library.status != CATALOG_IO_ERROR &&
+                    xQueuePeek(card_requests, &next, 0) != pdTRUE &&
+                    transfer_start(&library, &result.network)) {
+                    result.share = SHARE_READY;
+                    xQueueSend(card_results, &result, portMAX_DELAY);
+                    // A new request (including cancellation) stops the session.
+                    // Leave it queued for the next iteration, after unmounting.
+                    bool expired = xQueuePeek(card_requests, &next, pdMS_TO_TICKS(300000)) != pdTRUE;
+                    transfer_stop();
+                    result = (card_result_t){.generation = request.generation,
+                                             .share = expired ? SHARE_EXPIRED : SHARE_NONE};
+                }
             }
             rc = sd_card_unmount();
             if (rc != ESP_OK && !request.number) {
@@ -134,7 +154,9 @@ static void card_task(void *arg)
             result.status = LESSON_IO_ERROR;
         }
         // Ownership passes to the host, including results for cancelled pages.
-        xQueueSend(card_results, &result, portMAX_DELAY);
+        if (!request.share || result.share != SHARE_NONE) {
+            xQueueSend(card_results, &result, portMAX_DELAY);
+        }
     }
 }
 
@@ -166,6 +188,8 @@ static void send_view(void)
         view.connected = state == READY;
         view.paused = paused;
         view.reason = lesson_message;
+    } else if (current_view == VIEW_TRANSFER) {
+        view.transfer = network;
     } else if (current_view == VIEW_LESSON_ERROR) {
         view.reason = lesson_message;
     } else if (current_view == VIEW_CATALOG) {
@@ -202,8 +226,22 @@ static live_snapshot_t visible_notes(void)
     return visible;
 }
 
+static bool sharing(void)
+{
+    return current_view == VIEW_TRANSFER_START || current_view == VIEW_TRANSFER;
+}
+
+static void cancel_transfer(void)
+{
+    card_request_t cancel = {.cancel = true};
+    xQueueOverwrite(card_requests, &cancel);
+    network = (transfer_info_t){0};
+    transfer_id = 0;
+}
+
 static void present(view_kind_t kind)
 {
+    if (sharing() && kind != VIEW_TRANSFER) cancel_transfer();
     // A layout change invalidates old taps. A new chord leaves hit targets intact.
     ++generation;
     current_view = kind;
@@ -464,6 +502,21 @@ static void request_card(unsigned number)
 
 static void receive_card(const card_result_t *result)
 {
+    if (result->share != SHARE_NONE) {
+        if (!sharing() || result->generation != transfer_id) return;
+        if (result->share == SHARE_READY) {
+            network = result->network;
+            present(VIEW_TRANSFER);
+        } else if (result->share == SHARE_EXPIRED) {
+            catalog_page = 0;
+            request_card(0);
+        } else {
+            reason = result->status == LESSON_IO_ERROR || library.status == CATALOG_IO_ERROR ?
+                     "请检查 SD 卡" : "请稍后重试";
+            present(VIEW_TRANSFER_ERROR);
+        }
+        return;
+    }
     if (result->generation != generation || (current_view != VIEW_READING && current_view != VIEW_OPENING)) {
         free(result->song);
         return;
@@ -533,7 +586,15 @@ static void handle_input(const panel_input_t *in)
         return;
     }
     int cmd = in->action;
-    if (cmd == ACT_CATALOG && (current_view == VIEW_LIST || current_view == VIEW_READY ||
+    if (cmd == ACT_TRANSFER && (current_view == VIEW_CATALOG || current_view == VIEW_TRANSFER_ERROR)) {
+        catalog_page = 0;
+        present(VIEW_TRANSFER_START);
+        transfer_id = generation;
+        card_request_t request = {.generation = generation, .share = true};
+        xQueueOverwrite(card_requests, &request);
+    } else if (sharing() || current_view == VIEW_TRANSFER_ERROR) {
+        if (cmd == ACT_BACK) request_card(0);
+    } else if (cmd == ACT_CATALOG && (current_view == VIEW_LIST || current_view == VIEW_READY ||
                                current_view == VIEW_CATALOG || current_view == VIEW_LESSON_ERROR)) {
         close_lesson();
         catalog_page = 0;
@@ -847,6 +908,7 @@ static void on_reset(int reason)
 {
     ESP_LOGW(TAG, "Bluetooth host reset: %d", reason);
     ble_npl_callout_stop(&input_timer);
+    if (sharing()) cancel_transfer();
     clear_peer();
 }
 

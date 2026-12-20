@@ -25,3 +25,6 @@ bool card_score_read(FILE *file, card_score_t *out);
 // Optionally materialize the ordered onsets of a selected score. Output steps
 // are only usable after the entire document has passed validation.
 bool card_score_decode(FILE *file, card_score_t *out, score_step_t *steps, uint32_t capacity);
+
+// Apply the same schema to an incoming upload before touching the card.
+bool card_score_validate(const uint8_t *data, size_t length, card_score_t *out);

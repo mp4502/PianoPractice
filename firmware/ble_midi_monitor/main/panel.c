@@ -274,7 +274,7 @@ static void card_icon(int x, int y)
 static void catalog_screen(const panel_view_t *v)
 {
     card_icon(6, 6);
-    label(32, 18, 75, "SD 曲库", false, false, true);
+    label(30, 18, 50, "曲库", false, false, true);
     box(0, TOP - 2, 200, 2, true);
     if (v->kind == VIEW_READING || v->kind == VIEW_OPENING) {
         title(84, "正在读取曲谱");
@@ -282,12 +282,14 @@ static void catalog_screen(const panel_view_t *v)
         button(0, 200, "返回", false);
         return;
     }
+    rounded(140, 4, 56, 27, 7, true);
+    label(140, 17, 56, "传谱", false, true, false);
     if (v->catalog_status != CATALOG_OK) {
         const char *issue = "读卡失败", *hint = "请检查卡后重读";
         switch (v->catalog_status) {
         case CATALOG_NO_CARD: issue = "未能打开 SD 卡"; hint = "请检查插卡和 FAT32"; break;
-        case CATALOG_NO_FOLDER: issue = "未找到曲库"; hint = "请在卡上创建 /scores"; break;
-        case CATALOG_EMPTY: issue = "曲库为空"; hint = "请放入导出的 JSON 曲谱"; break;
+        case CATALOG_NO_FOLDER: issue = "未找到曲库"; hint = "点传谱可创建曲库"; break;
+        case CATALOG_EMPTY: issue = "曲库为空"; hint = "点传谱添加曲谱"; break;
         case CATALOG_INVALID: issue = "没有可读曲谱"; hint = "请从网页重新导出"; break;
         default: break;
         }
@@ -301,7 +303,7 @@ static void catalog_screen(const panel_view_t *v)
     if (v->truncated) snprintf(info, sizeof(info), "仅列 %u 首", v->visible);
     else if (v->skipped) snprintf(info, sizeof(info), "跳过 %u 份", v->skipped);
     else snprintf(info, sizeof(info), "共 %u 首", v->visible);
-    label(108, 18, 88, info, true, true, true);
+    label(71, 18, 65, info, true, true, true);
     for (unsigned i = 0; i < ROWS; ++i) {
         unsigned index = v->page * ROWS + i;
         int y = TOP + ROW_HEIGHT*i;
@@ -326,6 +328,35 @@ static void catalog_screen(const panel_view_t *v)
     button(0, w, "返回", false);
     button(w, w, "重读", pages == 1);
     if (pages > 1) button(2*w, 200-2*w, v->page+1 == pages ? "首页" : "下页", true);
+}
+
+static void transfer_screen(const panel_view_t *v)
+{
+    card_icon(6, 6);
+    label(32, 18, 83, "网页传谱", false, false, true);
+    box(0, TOP-2, 200, 2, true);
+    if (v->kind == VIEW_TRANSFER_START) {
+        title(80, "正在开启热点");
+        note(113, "请勿拔卡");
+        button(0, 200, "取消", false);
+    } else if (v->kind == VIEW_TRANSFER_ERROR) {
+        title(80, "无法开启传谱");
+        note(113, v->reason ? v->reason : "请稍后重试");
+        button(0, 100, "返回", false);
+        button(100, 100, "重试", true);
+    } else {
+        label(112, 18, 85, "5 分钟关闭", true, true, true);
+        label(6, 52, 32, "热点", true, true, true);
+        label(44, 52, 152, v->transfer.ssid, false, true, true);
+        label(6, 79, 32, "密码", true, true, true);
+        label(40, 79, 160, v->transfer.password, true, true, true);
+        box(8, 96, 184, 1, true);
+        note(110, "连接后用浏览器打开");
+        char url[24];
+        snprintf(url, sizeof(url), "http://%s", v->transfer.address);
+        label(2, 134, 196, url, false, true, true);
+        button(0, 200, "完成并返回", true);
+    }
 }
 
 static void lesson_screen(const panel_view_t *v)
@@ -499,6 +530,11 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
     memset(frame, 0xff, PANEL_BYTES);
     const device_t *d = &v->row[0];
     switch (v->kind) {
+    case VIEW_TRANSFER_START:
+    case VIEW_TRANSFER:
+    case VIEW_TRANSFER_ERROR:
+        transfer_screen(v);
+        break;
     case VIEW_LESSON_ERROR:
     case VIEW_LESSON:
     case VIEW_FINISHED:
@@ -583,8 +619,10 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         return x < 95 ? ACT_BACK : ACT_START;
     }
     if (v->kind == VIEW_READING || v->kind == VIEW_OPENING) return y >= FOOT ? ACT_BACK : ACT_NONE;
+    if (v->kind == VIEW_TRANSFER_START || v->kind == VIEW_TRANSFER) return y >= FOOT ? ACT_BACK : ACT_NONE;
+    if (v->kind == VIEW_TRANSFER_ERROR) return y < FOOT ? ACT_NONE : x < 100 ? ACT_BACK : ACT_TRANSFER;
     if (v->kind == VIEW_CATALOG) {
-        if (y < TOP) return ACT_NONE;
+        if (y < TOP) return x >= 136 ? ACT_TRANSFER : ACT_NONE;
         if (y < FOOT) {
             unsigned index = v->page * ROWS + (y - TOP) / ROW_HEIGHT;
             return v->catalog_status == CATALOG_OK && index < v->visible ? (int)index+1 : ACT_NONE;

@@ -264,6 +264,26 @@ static void test_lesson(void)
     check_frame(&v);
 }
 
+static void test_transfer(void)
+{
+    panel_view_t v = {.kind = VIEW_CATALOG};
+    assert(panel_tap(&v, 135, 3) == ACT_NONE);
+    assert(panel_tap(&v, 145, 20) == ACT_TRANSFER);
+    v.catalog_status = CATALOG_NO_FOLDER;
+    assert(panel_tap(&v, 160, 18) == ACT_TRANSFER);
+    v.kind = VIEW_TRANSFER_START;
+    assert(panel_tap(&v, 150, 181) == ACT_BACK);
+    check_frame(&v);
+    v.kind = VIEW_TRANSFER;
+    v.transfer = (transfer_info_t){"Piano-3A7C", "J7WHN6T94KPG", "192.168.4.1"};
+    assert(panel_tap(&v, 85, 120) == ACT_NONE && panel_tap(&v, 8, 152) == ACT_BACK);
+    check_frame(&v);
+    v.kind = VIEW_TRANSFER_ERROR;
+    v.reason = "请检查 SD 卡";
+    assert(panel_tap(&v, 34, 186) == ACT_BACK && panel_tap(&v, 131, 177) == ACT_TRANSFER);
+    check_frame(&v);
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
@@ -273,6 +293,7 @@ int main(int argc, char **argv)
     test_staff();
     test_catalog();
     test_lesson();
+    test_transfer();
     if (!preview) {
         puts("Panel tests passed");
     }

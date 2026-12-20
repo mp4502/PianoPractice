@@ -2,7 +2,7 @@
 
 #include "card_score.h"
 
-enum { CATALOG_LIMIT = 32 };
+enum { CATALOG_LIMIT = 32, CATALOG_FILE_LIMIT = 64 };
 
 typedef enum {
     CATALOG_OK, CATALOG_NO_CARD, CATALOG_NO_FOLDER,

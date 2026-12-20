@@ -6,6 +6,7 @@
 
 typedef struct {
     FILE *file;
+    const uint8_t *memory;
     score_step_t *steps;
     uint32_t capacity;
     unsigned char bytes[1024];
@@ -16,6 +17,10 @@ typedef struct {
 
 static void advance(reader_t *r)
 {
+    if (r->memory) {
+        r->ch = r->pos < r->len ? r->memory[r->pos++] : EOF;
+        return;
+    }
     if (r->pos == r->len) {
         r->pos = 0;
         r->len = fread(r->bytes, 1, sizeof(r->bytes), r->file);
@@ -229,38 +234,50 @@ static bool measures(reader_t *r, card_score_t *out)
     return take(r, ']') && out->groups;
 }
 
-bool card_score_decode(FILE *file, card_score_t *out, score_step_t *steps, uint32_t capacity)
+static bool parse(reader_t *r, card_score_t *out)
 {
     static const char *const keys[] = {"version", "title", "bpm", "measures", NULL};
-    reader_t r = {.file = file, .steps = steps, .capacity = capacity};
     card_score_t score = {0};
     unsigned seen = 0;
-    advance(&r);
-    if (!take(&r, '{')) return false;
+    advance(r);
+    if (!take(r, '{')) return false;
     do {
-        switch (field(&r, keys, &seen)) {
+        switch (field(r, keys, &seen)) {
         case 0:
-            if (integer(&r, 1, 1) != 1) return false;
+            if (integer(r, 1, 1) != 1) return false;
             break;
         case 1:
-            if (!read_text(&r, score.title, sizeof(score.title))) return false;
+            if (!read_text(r, score.title, sizeof(score.title))) return false;
             break;
         case 2: {
-            int bpm = integer(&r, 20, 300);
+            int bpm = integer(r, 20, 300);
             if (bpm < 0) return false;
             score.bpm = bpm;
             break;
         }
         case 3:
-            if (!measures(&r, &score)) return false;
+            if (!measures(r, &score)) return false;
             break;
         default:
             return false;
         }
-    } while (take(&r, ','));
-    if (seen != 15 || !take(&r, '}') || peek(&r) != EOF || r.failed) return false;
+    } while (take(r, ','));
+    if (seen != 15 || !take(r, '}') || peek(r) != EOF || r->failed) return false;
     *out = score;
     return true;
+}
+
+bool card_score_validate(const uint8_t *data, size_t length, card_score_t *out)
+{
+    if (!data || !length || length > CARD_SCORE_MAX_BYTES) return false;
+    reader_t r = {.memory = data, .len = length};
+    return parse(&r, out);
+}
+
+bool card_score_decode(FILE *file, card_score_t *out, score_step_t *steps, uint32_t capacity)
+{
+    reader_t r = {.file = file, .steps = steps, .capacity = capacity};
+    return parse(&r, out);
 }
 
 bool card_score_read(FILE *file, card_score_t *out)

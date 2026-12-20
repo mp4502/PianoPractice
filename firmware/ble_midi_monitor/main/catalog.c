@@ -11,17 +11,16 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-enum { READ_LIMIT = 64 };
 typedef char filename_t[sizeof(((catalog_entry_t *)0)->filename)];
 
-// FAT directory order depends on copy history. Keep the first READ_LIMIT names
+// FAT directory order depends on copy history. Keep the first CATALOG_FILE_LIMIT names
 // in byte order so the same files are checked even if the directory is larger.
 static void insert_name(filename_t *names, unsigned *count, const char *name)
 {
     unsigned pos = *count;
     while (pos && strcmp(names[pos - 1], name) > 0) --pos;
-    if (pos == READ_LIMIT) return;
-    if (*count < READ_LIMIT) ++*count;
+    if (pos == CATALOG_FILE_LIMIT) return;
+    if (*count < CATALOG_FILE_LIMIT) ++*count;
     memmove(names + pos + 1, names + pos, (*count - pos - 1) * sizeof(*names));
     strcpy(names[pos], name);
 }
@@ -53,7 +52,7 @@ static bool scan_files(DIR *dir, const char *directory, filename_t *names, catal
             ++out->skipped;
             continue;
         }
-        if (count == READ_LIMIT) out->truncated = true;
+        if (count == CATALOG_FILE_LIMIT) out->truncated = true;
         insert_name(names, &count, name);
     }
     for (unsigned i = 0; i < count; ++i) {
@@ -86,7 +85,7 @@ void catalog_scan(const char *directory, catalog_t *out)
         out->status = errno == ENOENT || errno == ENOTDIR ? CATALOG_NO_FOLDER : CATALOG_IO_ERROR;
         return;
     }
-    filename_t *names = malloc(READ_LIMIT * sizeof(*names));
+    filename_t *names = malloc(CATALOG_FILE_LIMIT * sizeof(*names));
     bool success = names && scan_files(dir, directory, names, out);
     free(names);
     if (closedir(dir) || !success) {

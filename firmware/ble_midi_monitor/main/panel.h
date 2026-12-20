@@ -1,5 +1,6 @@
 #pragma once
 #include "guide.h"
+#include "transfer.h"
 #include "device_picker.h"
 #include "live_notes.h"
 
@@ -8,7 +9,8 @@ typedef enum {
     VIEW_SCAN, VIEW_REJOIN, VIEW_LIST, VIEW_CONNECT, VIEW_READY, VIEW_ERROR,
     VIEW_CLOSING, VIEW_TOUCH_ERROR, VIEW_STAFF, VIEW_PLAIN,
     VIEW_READING, VIEW_CATALOG, VIEW_OPENING, VIEW_LESSON_ERROR, VIEW_LESSON,
-    VIEW_GUIDE, VIEW_GUIDE_PLAIN, VIEW_FINISHED
+    VIEW_GUIDE, VIEW_GUIDE_PLAIN, VIEW_FINISHED,
+    VIEW_TRANSFER_START, VIEW_TRANSFER, VIEW_TRANSFER_ERROR
 } view_kind_t;
 
 typedef struct {
@@ -17,6 +19,7 @@ typedef struct {
     union {
         device_t row[ROWS];
         card_score_t scores[ROWS];
+        transfer_info_t transfer;
     };
     catalog_status_t catalog_status;
     unsigned skipped;
@@ -32,7 +35,7 @@ typedef struct {
 
 enum { ACT_NONE = 0, ACT_SCAN = -1, ACT_FILTER = -2, ACT_NEXT = -3,
        ACT_BACK = -4, ACT_PRACTICE = -5, ACT_PLAIN = -6, ACT_CATALOG = -7,
-       ACT_START = -8, ACT_RESTART = -9, ACT_CHOOSE_DEVICE = -10 };
+       ACT_START = -8, ACT_RESTART = -9, ACT_CHOOSE_DEVICE = -10, ACT_TRANSFER = -11 };
 typedef struct {
     uint32_t generation;
     int action;             // positive = one-based index in the displayed list

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>谱架 · 传谱</title>
+<style>
+:root{color-scheme:light dark;--ink:#142d28;--muted:#566f68;--paper:#f5f6f1;--card:#fff;--line:#dde6de;--accent:#116653;--pale:#edf6ef;--error:#a63a21}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{width:min(100% - 36px,600px);margin:0 auto 36px}
+header,section>div:first-child,li,.row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{padding:22px 0 30px}
+strong{display:flex;align-items:center;gap:10px;font-size:19px}
+svg{width:35px;height:35px;color:white;background:var(--accent);border-radius:11px}
+#link{background:var(--pale);color:var(--accent);border-radius:20px;padding:5px 11px;font-size:13px}
+#link:before{content:"";display:inline-block;vertical-align:2px;margin-right:6px;height:6px;width:6px;border-radius:50%;background:currentColor}
+h1,h2,p,ol{margin:0}
+h1{font-size:29px;font-weight:670;letter-spacing:-.4px}
+h2{font-size:18px}
+p,small,#count,.row{font-size:14px;color:var(--muted)}
+p{margin-top:6px}
+form{background:var(--card);border:1px solid var(--line);padding:18px;margin:22px 0 28px;border-radius:20px}
+#drop{display:flex;align-items:center;flex-direction:column;gap:6px;cursor:pointer;border-radius:14px;border:1px dashed var(--accent);padding:23px 8px;color:var(--accent);background:var(--pale);text-align:center;overflow-wrap:anywhere}
+#drop:focus-within,#drop.over{outline:3px solid var(--accent)}
+#file{position:absolute;width:1px;height:1px;clip-path:inset(50%)}
+#drop b{font-size:17px}
+#drop b:before{content:"＋ ";font-size:19px}
+#details{margin-top:17px}
+label[for=title]{font-weight:600;color:var(--ink)}
+input[type=text],button{border:1px solid var(--line);font-size:16px;color:inherit;background:var(--card);border-radius:11px;padding:12px}
+input[type=text]{width:100%;margin-top:7px}
+button{cursor:pointer;font-weight:600}
+#send{width:100%;border:none;background:var(--accent);color:white;margin-top:16px;height:48px}
+#send:disabled{background:var(--line);color:var(--muted);cursor:default}
+#status{font-size:14px;overflow-wrap:anywhere;color:var(--accent)}
+#status:not(:empty){margin-top:12px}
+#status.error,#link.error{color:var(--error)}
+#reload{padding:7px 11px;font-size:14px}
+ol{padding:0;list-style:none;counter-reset:track}
+li{counter-increment:track;justify-content:flex-start;border-bottom:1px solid var(--line);padding:14px 0;overflow-wrap:anywhere}
+li:before{content:counter(track,decimal-leading-zero);font-size:13px;font-variant-numeric:tabular-nums;color:var(--muted);min-width:26px;text-align:center}
+li b,li small{display:block}
+li b{font-weight:560}
+li small{font-size:13px;margin-top:2px}
+footer{color:var(--muted);font-size:13px;margin-top:23px}
+@media(prefers-color-scheme:dark){
+:root{--ink:#f2f7ef;--muted:#a8bdb4;--paper:#10201c;--card:#172b25;--line:#2c453e;--accent:#84dbb7;--pale:#203731;--error:#ffb19a}
+svg,#send{color:#10201c}
+}
+</style>
+<script defer src="/compare.js"></script>
+<script defer src="/score.js"></script>
+<script defer src="/transfer.js"></script>
+</head>
+<body><main>
+<header>
+<strong><svg viewBox="0 0 36 36" fill="currentColor" aria-hidden="true"><path d="M14 10l14-3v16a4.4 3.5 -23 1 1-2.4-3V13l-9.2 2v11a4.4 3.5 -23 1 1-2.4-3z"/></svg>谱架</strong>
+<span id="link">连接中</span>
+</header>
+<h1>传谱到 SD 卡</h1>
+<p>在本机转换乐谱。确认曲名后，再传给谱架。</p>
+<form id="form">
+<label id="drop">
+<input type="file" id="file" accept=".musicxml,.xml,.mxl,.json" disabled>
+<b id="pick">选择乐谱</b>
+<small>MusicXML、MXL 或谱架 JSON</small>
+</label>
+<div id="details" hidden>
+<div class="row"><label for="title">曲名</label><span id="size"></span></div>
+<input type="text" id="title" maxlength="96" autocomplete="off" required disabled>
+<p id="info"></p>
+</div>
+<button type="submit" id="send" disabled>传到谱架</button>
+<div role="status" aria-live="polite" id="status"></div>
+</form>
+<section>
+<div><h2>卡中曲谱 <span id="count"></span></h2><button id="reload" type="button">刷新曲库</button></div>
+<ol id="tracks"></ol>
+<p id="empty" hidden>还没有曲谱，选一首喜欢的曲子开始吧。</p>
+</section>
+<footer>热点开启 5 分钟后自动关闭。传完请在墨水屏点「完成并返回」，回到曲库后即可选曲。</footer>
+</main></body>
+</html>
