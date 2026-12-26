@@ -293,18 +293,30 @@ const beforePkts = state().mon.packets;
 tap(165, 175); // 重来清空
 assert.equal(state().mon.packets, 0);
 const monEmpty = frame();
+tap(165, 18); // 模拟电脑接收 MIDI
+assert.equal(state().mon.relay, 1);
+const monRelaying = frame();
+assert(!monRelaying.equals(monEmpty));
 device.press(60, 1000);
 assert.equal(state().mon.packets, 1);
 assert.equal(state().mon.count, 1);
-assert(!frame().equals(monEmpty));
+assert(!frame().equals(monRelaying));
 tap(100, 175); // 暂停
 assert.equal(state().mon.paused, 1);
+assert.equal(state().mon.relay, 1);
 device.press(64, 1200);
 assert.equal(state().mon.packets, 1);
 tap(100, 175); // 继续
 assert.equal(state().mon.paused, 0);
 device.press(67, 1300);
 assert.equal(state().mon.packets, 2);
+tap(165, 18);
+assert.equal(state().mon.relay, 0);
+tap(165, 18);
+device.setConnected(0);
+assert.equal(state().mon.relay, 0);
+assert.equal(device.tap(165, 18), 0);
+device.setConnected(1);
 tap(33, 175); // 返回练习方式
 assert.equal(state().mode, 'lesson');
 assert(beforePkts >= 0);

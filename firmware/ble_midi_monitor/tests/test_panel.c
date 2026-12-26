@@ -113,6 +113,44 @@ static void test_screens(void)
     check_frame(&v);
 }
 
+static void test_relay(void)
+{
+    panel_view_t v = {.kind = VIEW_READY, .connected = true, .auto_open = true};
+    strcpy(v.row[0].name, "FP-30X MIDI");
+    const relay_state_t states[] = {
+        RELAY_OFF, RELAY_WAITING, RELAY_PAIRING, RELAY_ACTIVE, RELAY_ERROR
+    };
+    uint8_t frames[sizeof(states)/sizeof(states[0])][PANEL_BYTES];
+    for (unsigned i = 0; i < sizeof(states)/sizeof(states[0]); ++i) {
+        v.relay = states[i];
+        assert(panel_tap(&v, 129, 18) == ACT_POMO);
+        assert(panel_tap(&v, 130, 18) == ACT_RELAY_TOGGLE);
+        assert(panel_tap(&v, 199, 35) == ACT_RELAY_TOGGLE);
+        assert(panel_tap(&v, 164, 36) == ACT_NONE);
+        assert(panel_tap(&v, 150, 180) == ACT_PRACTICE);
+        check_frame(&v);
+        panel_render(&v, frames[i]);
+        for (unsigned j = 0; j < i; ++j) {
+            assert(memcmp(frames[i], frames[j], PANEL_BYTES) != 0);
+        }
+    }
+    v.kind = VIEW_MIDI_MON;
+    v.relay = RELAY_WAITING;
+    assert(panel_tap(&v, 129, 18) == ACT_NONE);
+    assert(panel_tap(&v, 165, 18) == ACT_RELAY_TOGGLE);
+    assert(panel_tap(&v, 165, 36) == ACT_NONE);
+    check_frame(&v);
+    v.relay = RELAY_ACTIVE;
+    midi_mon_toggle_pause(&v.mon);
+    assert(panel_tap(&v, 165, 18) == ACT_RELAY_TOGGLE);
+    assert(panel_tap(&v, 100, 175) == ACT_MON_PAUSE);
+    check_frame(&v);
+    v.connected = false;
+    v.relay = RELAY_OFF;
+    assert(panel_tap(&v, 165, 18) == ACT_NONE);
+    check_frame(&v);
+}
+
 static void test_practice(void)
 {
     panel_view_t v = {.kind = VIEW_STAFF};
@@ -734,6 +772,7 @@ int main(int argc, char **argv)
     test_source_notation();
     test_tuplet_hints();
     test_browse_and_metronome();
+    test_relay();
     if (!preview) {
         puts("Panel tests passed");
     }

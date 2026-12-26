@@ -20,6 +20,8 @@ do
     build_test "$module" "main/$module.c"
 done
 build_test midi_monitor main/midi_monitor.c main/ble_midi.c
+build_test relay_packet main/relay_packet.c main/ble_midi.c
+build_test relay main/relay.c main/relay_packet.c main/ble_midi.c main/keys.c main/live_notes.c
 build_test browse main/browse.c main/lesson.c main/card_score.c main/catalog.c
 build_test pomodoro main/pomodoro.c main/practice_log.c
 build_test panel main/panel.c main/staff.c main/practice_log.c main/midi_monitor.c main/ble_midi.c

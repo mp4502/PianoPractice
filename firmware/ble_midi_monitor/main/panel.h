@@ -8,6 +8,7 @@
 #include "device_picker.h"
 #include "live_notes.h"
 #include "midi_monitor.h"
+#include "relay_state.h"
 
 enum { PANEL_WIDTH = 200, PANEL_HEIGHT = 200, PANEL_BYTES = 5000, ROWS = 2 };
 enum { HEATMAP_WEEKS = 12, HEATMAP_DAYS = HEATMAP_WEEKS * 7 };
@@ -65,6 +66,7 @@ typedef struct {
     bool auto_open;
     live_snapshot_t live;
     bool connected, paused, drill;
+    relay_state_t relay;
     metro_config_t metro;
     bool metro_has_song;
     browse_jump_t jump;
@@ -88,7 +90,8 @@ enum { ACT_NONE = 0, ACT_SCAN = -1, ACT_FILTER = -2, ACT_NEXT = -3,
        ACT_STEP_M5 = -23, ACT_STEP_M1 = -24, ACT_STEP_P1 = -25, ACT_STEP_P5 = -26,
        ACT_CONFIRM = -27, ACT_POMO = -28, ACT_HEATMAP = -29,
        ACT_POMO_TOGGLE = -30, ACT_POMO_STOP = -31,
-       ACT_MIDI_MON = -32, ACT_MON_PAUSE = -33, ACT_MON_CLEAR = -34 };
+       ACT_MIDI_MON = -32, ACT_MON_PAUSE = -33, ACT_MON_CLEAR = -34,
+       ACT_RELAY_TOGGLE = -35 };
 typedef struct {
     uint32_t generation;
     int action;             // positive = one-based index in the displayed list

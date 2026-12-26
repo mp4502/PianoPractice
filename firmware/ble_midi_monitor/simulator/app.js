@@ -442,8 +442,10 @@
     } else if (s.mode === 'midi_mon') {
       const m = s.mon || {packets:0, errors:0, paused:0, count:0};
       describe('MIDI 原始数据调试', m.paused ? '已暂停 · 共 ' + m.packets + ' 条' : '共收到 ' + m.packets + ' 条',
-        '点击下方琴键模拟发送 BLE MIDI 原始字节包，屏幕上实时显示 Hex 字节、包长与解析结果。');
-      action(m.paused ? '继续接收' : '暂停', () => tap(100, 175), 'main');
+        m.relay ? '正在模拟电脑通过 PP-MIDI 接收琴键。暂停只影响调试画面，预览不会连接蓝牙。' :
+          '点击下方琴键模拟发送 BLE MIDI 原始字节包，屏幕上实时显示 Hex 字节、包长与解析结果。');
+      action(m.paused ? '继续显示' : '暂停显示', () => tap(100, 175), 'main');
+      if (s.connected) action(m.relay ? '停止模拟转发' : '模拟 MIDI 转发', () => tap(165, 18));
       action('清空重来', () => tap(165, 175));
       action('返回', () => tap(33, 175), 'link');
     } else if (s.mode === 'catalog') {

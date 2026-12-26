@@ -1,4 +1,5 @@
 idf_component_register(SRCS "transfer.c" "score_store.c" "main.c" "ble_midi.c" "midi_monitor.c" "device_picker.c" "board.c" "panel.c"
+                            "relay.c" "relay_packet.c" "ble_relay.c"
                             "keys.c" "guide.c" "browse.c" "metronome.c" "pomodoro.c" "practice_log.c"
                             "rtc.c" "log_store.c" "audio.c" "flow.c" "lesson.c" "card_score.c"
                             "catalog.c" "sd_card.c" "staff.c" "live_notes.c" "live_refresh.c"

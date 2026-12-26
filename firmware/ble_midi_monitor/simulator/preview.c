@@ -96,7 +96,7 @@ EXPORT("choose") void choose(unsigned slot)
     pomo_return = VIEW_LESSON;
     mon_return = VIEW_LESSON;
     jump_pos = 0;
-    view = (panel_view_t){.kind = VIEW_LESSON, .connected = connected};
+    view = (panel_view_t){.kind = VIEW_LESSON, .connected = connected, .relay = view.relay};
     cursor = 0;
     page = slot/ROWS;
 }
@@ -105,6 +105,7 @@ EXPORT("setConnected") void set_connected(int on)
 {
     connected = on != 0;
     view.connected = connected;
+    if (!connected) view.relay = RELAY_OFF;
     if (!connected && (view.kind == VIEW_GUIDE || view.kind == VIEW_GUIDE_PLAIN ||
                        view.kind == VIEW_FLOW)) {
         view.kind = VIEW_LESSON;
@@ -211,6 +212,8 @@ EXPORT("tap") int tap(unsigned x, unsigned y)
         if (cmd == ACT_BACK) view.kind = mon_return;
         else if (cmd == ACT_MON_PAUSE) midi_mon_toggle_pause(&midi_mon);
         else if (cmd == ACT_MON_CLEAR) midi_mon_reset(&midi_mon);
+        // The offline preview simulates a computer subscribing immediately.
+        else if (cmd == ACT_RELAY_TOGGLE) view.relay = view.relay == RELAY_ACTIVE ? RELAY_OFF : RELAY_ACTIVE;
         return 1;
     }
     if (view.kind == VIEW_POMO) {
@@ -418,7 +421,7 @@ EXPORT("state") const char *state(void)
              "\"metro\":{\"running\":%d,\"bpm\":%u,\"beats\":%u,\"unit\":%u,\"accent\":%d},"
              "\"pomo\":{\"phase\":%d,\"running\":%d,\"focus\":%u,\"rem\":%u},"
              "\"log\":{\"todayMin\":%u,\"totalMin\":%u,\"streak\":%u,\"pomos\":%u},"
-             "\"mon\":{\"packets\":%u,\"errors\":%u,\"paused\":%d,\"count\":%u},"
+             "\"mon\":{\"packets\":%u,\"errors\":%u,\"paused\":%d,\"count\":%u,\"relay\":%d},"
              "\"error\":\"%s\"}",
              mode, selected, connected ? 1 : 0, plain, view.drill,
              index, total, at, g->matched, guide_wrong(g), mistakes,
@@ -434,7 +437,7 @@ EXPORT("state") const char *state(void)
              (unsigned)practice_log.minutes[0], (unsigned)practice_log.total_minutes,
              (unsigned)practice_log_streak(&practice_log), (unsigned)practice_log.pomodoros_today,
              (unsigned)midi_mon.packets, (unsigned)midi_mon.errors,
-             midi_mon.paused ? 1 : 0, (unsigned)midi_mon.count,
+             midi_mon.paused ? 1 : 0, (unsigned)midi_mon.count, view.relay == RELAY_ACTIVE,
              view.reason ? view.reason : "");
     return json;
 }

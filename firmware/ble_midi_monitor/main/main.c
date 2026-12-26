@@ -16,6 +16,7 @@
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "ble_midi.h"
+#include "ble_relay.h"
 #include "audio.h"
 #include "board.h"
 #include "rtc.h"
@@ -29,15 +30,6 @@
 extern void ble_store_config_init(void);
 
 static const char *TAG = "piano";
-// NimBLE expects the 128-bit UUID bytes least-significant first.
-// 03B80E5A-EDE8-4B33-A751-6CE34EC4C700
-static const ble_uuid128_t midi_service = BLE_UUID128_INIT(
-    0x00, 0xc7, 0xc4, 0x4e, 0xe3, 0x6c, 0x51, 0xa7,
-    0x33, 0x4b, 0xe8, 0xed, 0x5a, 0x0e, 0xb8, 0x03);
-// 7772E5DB-3868-4112-A1A9-F2669D106BF3
-static const ble_uuid128_t midi_io = BLE_UUID128_INIT(
-    0xf3, 0x6b, 0x10, 0x9d, 0x66, 0xf2, 0xa9, 0xa1,
-    0x12, 0x41, 0x68, 0x38, 0xdb, 0xe5, 0x72, 0x77);
 
 // Request a short interval for live piano input. The peer can update it later.
 static const struct ble_gap_conn_params midi_connection = {
@@ -93,6 +85,7 @@ static uint32_t connection;
 static live_snapshot_t latest;
 static live_refresh_t refresh;
 static bool auto_open;
+static relay_state_t displayed_relay;
 static const char *reason;
 static unsigned catalog_page;
 static catalog_t library;
@@ -336,7 +329,7 @@ static void send_view(void)
     panel_view_t view = {
         .generation = generation, .kind = current_view, .page = page, .all = show_all,
         .visible = picker.visible, .total = picker.count, .reason = reason,
-        .live = latest, .auto_open = auto_open,
+        .live = latest, .auto_open = auto_open, .relay = relay_state(),
         .metro = metro, .metro_has_song = metro_has_song,
         .pomo = pomo.view, .heatmap = heatmap_view_from_log(&snap),
     };
@@ -385,6 +378,7 @@ static void send_view(void)
     } else {
         view.row[0] = selected;
     }
+    displayed_relay = view.relay;
     xQueueOverwrite(views, &view);
 }
 
@@ -556,6 +550,9 @@ static void enqueue_packet(struct os_mbuf *om)
         if (take) xQueueOverwrite(input_errors, &take);
         ESP_LOGW(TAG, "MIDI queue full, dropped one notification");
     }
+    // Fan out the complete, ordered notification, not just practice attacks.
+    // The local queue owns its copy even if the computer cannot keep up.
+    relay_forward(packet.data, packet.len);
 }
 
 static void clear_peer(void)
@@ -649,6 +646,7 @@ static void scan_complete(void)
 
 static void disconnected(void)
 {
+    relay_stop(now_ms());
     bool rescan = state == SWITCHING;
     bool reconnect = state == READY;
     clear_peer();
@@ -672,6 +670,7 @@ static void disconnected(void)
 
 static void stop_connection(bool rescan)
 {
+    relay_stop(now_ms());
     state = rescan ? SWITCHING : REJECTED;
     if (rescan) {
         present(VIEW_CLOSING);
@@ -911,7 +910,15 @@ static void handle_input(const panel_input_t *in)
     }
     note_activity();
     int cmd = in->action;
-    if (cmd == ACT_MIDI_MON && (current_view == VIEW_READY ||
+    if (cmd == ACT_RELAY_TOGGLE && state == READY &&
+        (current_view == VIEW_READY || current_view == VIEW_MIDI_MON)) {
+        if (relay_state() == RELAY_OFF || relay_state() == RELAY_ERROR) {
+            relay_start(own_addr_type, now_ms());
+        } else {
+            relay_stop(now_ms());
+        }
+        present(current_view);
+    } else if (cmd == ACT_MIDI_MON && (current_view == VIEW_READY ||
                                 (current_view == VIEW_LESSON && !paused))) {
         mon_return = current_view;
         auto_open = false;
@@ -1137,6 +1144,12 @@ static void handle_input(const panel_input_t *in)
 
 static void poll_input(struct ble_npl_event *event)
 {
+    relay_poll(now_ms());
+    if ((current_view == VIEW_READY || current_view == VIEW_MIDI_MON) &&
+        displayed_relay != relay_state()) {
+        // Invalidate old cancel/stop taps before the button can start a new session.
+        present(current_view);
+    }
     panel_input_t in;
     while (xQueueReceive(inputs, &in, 0) == pdTRUE) {
         handle_input(&in);
@@ -1171,7 +1184,8 @@ static void poll_input(struct ble_npl_event *event)
         }
     }
     if (state == READY && (current_view == VIEW_STAFF || current_view == VIEW_PLAIN ||
-                           (current_view == VIEW_READY && auto_open && latest.count))) {
+                           (current_view == VIEW_READY && auto_open && latest.count &&
+                            relay_state() != RELAY_WAITING && relay_state() != RELAY_PAIRING))) {
         live_snapshot_t visible = visible_notes();
         if (live_refresh_due(&refresh, &visible, esp_timer_get_time() / 1000)) {
             if (current_view == VIEW_READY) {
@@ -1390,6 +1404,7 @@ static void on_sync(void)
 static void on_reset(int reason)
 {
     ESP_LOGW(TAG, "Bluetooth host reset: %d", reason);
+    relay_reset();
     ble_npl_callout_stop(&input_timer);
     if (sharing()) cancel_transfer();
     clear_peer();
@@ -1457,6 +1472,8 @@ void app_main(void)
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_store_config_init();
+    int relay_rc = ble_relay_init();
+    if (relay_rc) ESP_LOGW(TAG, "Computer MIDI service unavailable (%d)", relay_rc);
     ESP_ERROR_CHECK(ble_npl_callout_init(&input_timer, nimble_port_get_dflt_eventq(), poll_input, NULL));
     nimble_port_freertos_init(host_task);
 }

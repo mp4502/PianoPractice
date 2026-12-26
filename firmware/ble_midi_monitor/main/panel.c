@@ -1005,22 +1005,49 @@ static void heatmap_screen(const panel_view_t *v)
     note(184, info);
 }
 
+enum { RELAY_X = 130 };
+
+static void relay_button(relay_state_t state)
+{
+    const char *action = state == RELAY_WAITING ? "取消转发" :
+                         state == RELAY_PAIRING ? "取消配对" :
+                         state == RELAY_ACTIVE ? "停止转发" :
+                         state == RELAY_ERROR ? "重试转发" : "MIDI 转发";
+    pill(RELAY_X, 6, 67, 24, action, true, state != RELAY_OFF && state != RELAY_ERROR);
+}
+
+static void relay_prompt(relay_state_t state)
+{
+    if (state == RELAY_WAITING) {
+        char hint[48];
+        snprintf(hint, sizeof(hint), "%u 秒内在电脑上连接", (unsigned)RELAY_WINDOW_SECONDS);
+        note(58, hint);
+    } else {
+        note(58, "在电脑上确认配对");
+    }
+    title(92, RELAY_NAME);
+    note(127, "在 Klimpi 中连接 MIDI");
+}
+
 static void midi_mon_screen(const panel_view_t *v)
 {
     const midi_mon_view_t *m = &v->mon;
     char badge[20];
-    label(6, 18, 120, "MIDI 调试", false, false, true);
+    bool setup = v->connected && (v->relay == RELAY_WAITING || v->relay == RELAY_PAIRING);
+    label(4, 18, 62, setup ? RELAY_NAME : "MIDI 调试", true, false, true);
     if (m->paused) {
-        pill(132, 5, 64, 24, "已暂停", true, true);
-    } else if (!v->connected) {
-        pill(132, 5, 64, 24, "未连接", true, false);
+        pill(67, 6, 60, 24, "已暂停", true, true);
     } else {
         snprintf(badge, sizeof(badge), "#%u", (unsigned)m->packets);
-        pill(132, 5, 64, 24, badge, true, m->packets > 0);
+        label(67, 18, 60, badge, true, true, true);
     }
+    if (v->connected) relay_button(v->relay);
+    else label(RELAY_X, 18, 67, "未连接", true, true, true);
     box(0, TOP - 2, 200, 2, true);
 
-    if (!m->count) {
+    if (!m->count && setup) {
+        relay_prompt(v->relay);
+    } else if (!m->count) {
         title(76, v->connected ? "请按琴键" : "未连接乐器");
         note(106, v->connected ? "实时显示原始 MIDI" : "连接后显示原始 MIDI");
         note(128, "Hex + ch / note / vel");
@@ -1174,12 +1201,17 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
         stroke(20, 22, 13, 28, true);
         pill(26, 6, 48, 24, "调试", true, false);
         pill(78, 6, 48, 24, "番茄", true, v->pomo.running);
-        rounded(132, 6, 62, 24, 6, true);
-        label(132, 18, 62, "已连接", true, true, false);
+        relay_button(v->relay);
         box(0, TOP - 2, 200, 2, true);
-        keyboard(50);
-        title(103, name_of(d));
-        note(132, v->auto_open ? "弹琴自动显示音符" : "轻触下方继续练习");
+        if (v->relay == RELAY_WAITING || v->relay == RELAY_PAIRING) {
+            relay_prompt(v->relay);
+        } else {
+            keyboard(50);
+            title(103, name_of(d));
+            note(132, v->relay == RELAY_ACTIVE ? "正在转发到电脑" :
+                      v->relay == RELAY_ERROR ? "转发失败 · 可继续练习" :
+                      v->auto_open ? "已连接 · 弹琴显示音符" : "已连接 · 轻触下方练习");
+        }
         button(0, 56, "换琴", false);
         button(56, 56, "曲库", false);
         button(112, 88, "自由练习", true);
@@ -1276,6 +1308,7 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         return ACT_NONE;
     }
     if (v->kind == VIEW_MIDI_MON) {
+        if (y < TOP && x >= RELAY_X && v->connected) return ACT_RELAY_TOGGLE;
         if (y < FOOT) return ACT_NONE;
         return x < 66 ? ACT_BACK : x < 134 ? ACT_MON_PAUSE : ACT_MON_CLEAR;
     }
@@ -1327,7 +1360,8 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
     }
     if (v->kind == VIEW_READY && y < TOP) {
         if (x >= 24 && x < 76) return ACT_MIDI_MON;
-        if (x >= 76 && x < 130) return ACT_POMO;
+        if (x >= RELAY_X) return ACT_RELAY_TOGGLE;
+        if (x >= 76) return ACT_POMO;
         return ACT_NONE;
     }
     if (y < TOP) {
