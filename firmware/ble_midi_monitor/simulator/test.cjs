@@ -216,4 +216,97 @@ tap(96);
 assert.equal(state().total,6);
 for(const n of [48,60,62,64,53,65,67,69])device.press(n,1000);
 assert.equal(state().mode,'finished');
+
+// Offline browse, measure jump and metronome work without a connected piano.
+device.choose(1);
+device.setConnected(0);
+assert.equal(state().connected, 0);
+tap(35, 126); // 看谱
+assert.equal(state().mode, 'browse');
+assert.equal(state().index, 0);
+assert.equal(state().total, 16);
+const b0 = frame();
+tap(176, 181); // 下一组
+assert.equal(state().index, 1);
+assert(!frame().equals(b0));
+tap(100, 181); // 纯谱
+assert(state().plain);
+tap(176, 100); // 纯谱下右边缘翻下一组
+assert.equal(state().index, 2);
+tap(20, 100); // 纯谱下左边缘翻上一组
+assert.equal(state().index, 1);
+tap(100, 100); // 退出纯谱
+assert(!state().plain);
+tap(98, 15); // 跳小节
+assert.equal(state().mode, 'jump');
+tap(125, 122); // +1 小节
+assert.equal(state().jump.measure, 2);
+tap(145, 175); // 跳转
+assert.equal(state().mode, 'browse');
+assert.equal(state().index, 4);
+tap(172, 15); // 节拍器
+assert.equal(state().mode, 'metronome');
+assert.equal(state().metro.bpm, 80);
+assert.equal(state().metro.running, 0);
+tap(175, 122); // +5 BPM
+assert.equal(state().metro.bpm, 85);
+tap(160, 16); // 切换拍号 4/4 -> 3/4
+assert.equal(state().metro.beats, 3);
+tap(140, 175); // 开始
+assert.equal(state().metro.running, 1);
+tap(40, 175); // 返回看谱页，节拍器保持运行
+assert.equal(state().mode, 'browse');
+assert.equal(state().metro.running, 1);
+tap(18, 15); // 返回练习方式
+assert.equal(state().mode, 'lesson');
+assert.equal(state().metro.running, 1);
+
+// Pomodoro timer + GitHub-style heatmap flow.
+device.setDay(2026, 12, 24);
+tap(165, 126); // 番茄钟
+assert.equal(state().mode, 'pomo');
+assert.equal(state().pomo.focus, 25);
+tap(50, 122); // -5 分 -> 20 分
+assert.equal(state().pomo.focus, 20);
+tap(140, 175); // 开始
+assert.equal(state().pomo.running, 1);
+for (let t = 2000; t <= 61000; t += 1000) device.tick(t);
+assert.equal(state().log.todayMin, 1);
+tap(160, 16); // 打卡表
+assert.equal(state().mode, 'heatmap');
+const hm1 = frame();
+device.seedDemoLog();
+assert(!frame().equals(hm1));
+assert.equal(state().log.todayMin, 35);
+assert(state().log.streak >= 4);
+tap(25, 16); // 返回番茄钟
+assert.equal(state().mode, 'pomo');
+tap(40, 175); // 返回练习方式
+assert.equal(state().mode, 'lesson');
+tap(150, 175); // 选琴恢复连接
+assert.equal(state().connected, 1);
+
+// MIDI raw data test monitor flow.
+tap(123, 18); // 调试
+assert.equal(state().mode, 'midi_mon');
+const beforePkts = state().mon.packets;
+tap(165, 175); // 重来清空
+assert.equal(state().mon.packets, 0);
+const monEmpty = frame();
+device.press(60, 1000);
+assert.equal(state().mon.packets, 1);
+assert.equal(state().mon.count, 1);
+assert(!frame().equals(monEmpty));
+tap(100, 175); // 暂停
+assert.equal(state().mon.paused, 1);
+device.press(64, 1200);
+assert.equal(state().mon.packets, 1);
+tap(100, 175); // 继续
+assert.equal(state().mon.paused, 0);
+device.press(67, 1300);
+assert.equal(state().mon.packets, 2);
+tap(33, 175); // 返回练习方式
+assert.equal(state().mode, 'lesson');
+assert(beforePkts >= 0);
+
 console.log('Embedded firmware preview ' + assets.version + ' passed');

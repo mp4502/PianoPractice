@@ -24,6 +24,8 @@
   <symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
   <symbol id="stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="1.5" fill="currentColor"/></symbol>
   <symbol id="tick" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 3h6"/></symbol>
+  <symbol id="terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3m5 0h5"/></symbol>
 </svg>
 <main id="ink-score">
   <header class="top">
@@ -36,9 +38,11 @@
       谱架
     </div>
     <nav aria-label="乐谱和设备">
+      <span data-id="pomoBadge" class="pomoBadge" hidden></span>
       <button data-id="openScore"><svg><use href="#score"/></svg>导入乐谱</button>
       <button data-id="openTake"><svg><use href="#upload"/></svg>导入演奏</button>
       <button data-id="exportCard" title="下载全曲 JSON 文件，供 SD 卡使用"><svg><use href="#download"/></svg>导出曲谱</button>
+      <button data-id="midiTest" type="button" aria-pressed="false" aria-controls="midiMonitor" title="打开 MIDI 原始数据监控面板"><svg><use href="#terminal"/></svg>MIDI 测试</button>
       <button data-id="midi" class="connect" hidden><svg><use href="#plug"/></svg><span data-id="midiLabel">连接钢琴</span></button>
       <input data-id="scoreFile" type="file" accept=".musicxml,.xml,.mxl" hidden aria-label="选择 MusicXML 乐谱">
       <input data-id="takeFile" type="file" accept=".mid,.midi" hidden aria-label="选择演奏 MIDI">
@@ -47,6 +51,49 @@
   <div data-id="live" class="port" hidden><label>MIDI 输入 <select data-id="inputPort" aria-label="MIDI 输入端口"></select></label></div>
   <div data-id="error" class="error" role="alert" hidden></div>
   <div data-id="exportInfo" class="exportInfo" role="status" hidden></div>
+  <section id="midiMonitor" data-id="midiMonitor" class="midiCard" aria-label="MIDI 原始数据测试" hidden>
+    <div class="midiHead">
+      <div class="row">
+        <strong class="midiTitle"><svg><use href="#terminal"/></svg>MIDI 原始数据测试</strong>
+        <span data-mon="status" class="midiStatus">未连接 MIDI 输入端口</span>
+        <button type="button" data-mon="connectHint" class="linkBtn">连接钢琴</button>
+      </div>
+      <div class="midiStats">
+        <span>已收 <b data-mon="count">0</b> 条</span>
+        <span hidden>已滤 <b data-mon="filtered">0</b> 条</span>
+      </div>
+    </div>
+    <div class="midiTools">
+      <div class="row">
+        <button type="button" data-mon="pause" aria-pressed="false">暂停</button>
+        <button type="button" data-mon="clear" disabled>清空</button>
+        <button type="button" data-mon="copy" disabled>复制日志</button>
+      </div>
+      <div class="row midiOpts">
+        <label><input type="checkbox" data-mon="ignoreRt">忽略心跳 (F8/FE)</label>
+        <label><input type="checkbox" data-mon="includeSim">含模拟琴键</label>
+        <button type="button" data-mon="close" class="linkBtn">收起</button>
+      </div>
+    </div>
+    <div class="midiTableWrap">
+      <table class="midiTable">
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>时间 (ms)</th>
+            <th>Δt (ms)</th>
+            <th>原始字节 (Hex)</th>
+            <th>长度</th>
+            <th>类型</th>
+            <th>通道</th>
+            <th>解析详情</th>
+          </tr>
+        </thead>
+        <tbody data-mon="tbody"></tbody>
+      </table>
+      <div data-mon="empty" class="midiEmpty">暂无 MIDI 数据。连接钢琴后弹奏琴键或踩踏板，或勾选「含模拟琴键」试用。</div>
+    </div>
+  </section>
   <section class="heading" aria-label="曲目">
     <div class="row song">
       <h1 data-id="title">晨光练习曲</h1>
@@ -167,12 +214,61 @@
     </div>
     <div data-id="keys" id="keys" class="keys" role="group" aria-label="试弹琴键"></div>
   </section>
+  <section data-id="pomoSection" class="pomoCard" aria-label="练琴番茄钟与打卡记录">
+    <div class="pomoBar">
+      <button type="button" data-pomo="collapse" class="deckTitle" aria-controls="pomoBody" aria-expanded="true">
+        <svg><use href="#clock"/></svg>练琴番茄钟与打卡<svg class="arrow"><use href="#down"/></svg>
+      </button>
+      <div class="pomoStats">
+        <span>今日 <b data-pomo="todayMin">0 分</b></span>
+        <span>连续 <b data-pomo="streak">0 天</b></span>
+        <span>近半年 <b data-pomo="totalMin">0 分</b></span>
+        <span>番茄 <b data-pomo="todayPomo">0 个</b></span>
+      </div>
+    </div>
+    <div id="pomoBody" data-pomo="body" class="pomoBody">
+      <div class="pomoTimer">
+        <div class="row between">
+          <span data-pomo="phase" class="pomoPhase">准备专注</span>
+          <label class="caption">专注 <input data-pomo="focusInput" type="number" min="5" max="60" step="5" value="25" aria-label="专注分钟数"> 分</label>
+        </div>
+        <div data-pomo="clock" class="pomoClock">25:00</div>
+        <div class="pomoPresets" role="group" aria-label="快捷时长">
+          <button type="button" data-preset="15" aria-pressed="false">15分</button>
+          <button type="button" data-preset="25" aria-pressed="true">25分</button>
+          <button type="button" data-preset="35" aria-pressed="false">35分</button>
+          <button type="button" data-preset="45" aria-pressed="false">45分</button>
+        </div>
+        <div class="pomoBtns">
+          <button type="button" data-pomo="toggle" class="primary">开始专注</button>
+          <button type="button" data-pomo="stop" hidden>结束并保存</button>
+        </div>
+      </div>
+      <div class="pomoHeat">
+        <div class="hmScroll">
+          <div class="hmInner">
+            <div class="hmMonths" data-pomo="months" aria-hidden="true"></div>
+            <div class="hmMain">
+              <div class="hmDays" aria-hidden="true"><span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span></div>
+              <div class="hmGrid" data-pomo="grid" role="group" aria-label="近 26 周每日练琴热力图"></div>
+            </div>
+          </div>
+        </div>
+        <div class="hmFoot">
+          <span data-pomo="tip" class="caption">点击或悬停方格查看当日练琴时长；弹琴时也会自动累计。</span>
+          <div class="hmLegend"><span>少</span><i></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i><span>多</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
 </main>
 <script src="compare.js"></script>
 <script src="score.js"></script>
 <script src="practice.js"></script>
 <script src="engrave.js"></script>
 <script src="audio.js"></script>
+<script src="pomodoro.js"></script>
+<script src="midi_monitor.js"></script>
 <script src="device.js"></script>
 <script src="player.js"></script>
 </body>

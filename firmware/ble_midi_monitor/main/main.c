@@ -16,7 +16,11 @@
 #include "host/ble_hs.h"
 #include "host/util/util.h"
 #include "ble_midi.h"
+#include "audio.h"
 #include "board.h"
+#include "rtc.h"
+#include "log_store.h"
+#include "freertos/semphr.h"
 #include "sd_card.h"
 #include "live_refresh.h"
 #include "keys.h"
@@ -57,7 +61,12 @@ typedef struct {
     live_snapshot_t group;
 } note_update_t;
 
-static QueueHandle_t packets, views, inputs, displayed, updates;
+typedef struct {
+    uint32_t connection;
+    midi_mon_entry_t entry;
+} mon_update_t;
+
+static QueueHandle_t packets, views, inputs, displayed, updates, mon_packets;
 static QueueHandle_t card_requests, card_results, presses, input_errors;
 static QueueHandle_t compare_requests, compare_results;
 static struct ble_npl_callout input_timer;
@@ -89,6 +98,20 @@ static unsigned catalog_page;
 static catalog_t library;
 static lesson_t *lesson;
 static guide_t guide;
+static browse_t browser;
+static uint16_t jump_pos;
+static metro_config_t metro;
+static view_kind_t metro_return;
+static bool metro_has_song;
+static pomo_t pomo;
+static practice_log_t practice_log;
+static SemaphoreHandle_t log_mutex;
+static view_kind_t pomo_return;
+static midi_mon_view_t midi_mon;
+static view_kind_t mon_return;
+static bool mon_dirty;
+static int64_t last_mon_draw;
+static uint32_t last_activity_ms, last_auto_tick_ms, auto_accum_ms, last_rtc_poll_ms;
 static uint32_t take;
 static bool paused, needs_refresh;
 static int64_t last_guide_draw;
@@ -173,6 +196,115 @@ static bool guiding(void)
     return current_view == VIEW_GUIDE || current_view == VIEW_GUIDE_PLAIN;
 }
 
+static bool browsing(void)
+{
+    return current_view == VIEW_BROWSE || current_view == VIEW_BROWSE_PLAIN;
+}
+
+static bool actively_practicing(void)
+{
+    return guiding() || browsing() || current_view == VIEW_FLOW ||
+           current_view == VIEW_STAFF || current_view == VIEW_PLAIN;
+}
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static void note_activity(void)
+{
+    last_activity_ms = now_ms();
+}
+
+static void log_snapshot(practice_log_t *out)
+{
+    if (log_mutex) xSemaphoreTake(log_mutex, portMAX_DELAY);
+    *out = practice_log;
+    if (log_mutex) xSemaphoreGive(log_mutex);
+}
+
+static void log_sync_from_phone(int year, int month, int day, int hour, int min, int sec)
+{
+    (void)pcf_rtc_write_datetime(year, month, day, hour, min, sec);
+    uint32_t d = practice_log_date_to_day(year, month, day);
+    if (log_mutex) xSemaphoreTake(log_mutex, portMAX_DELAY);
+    bool changed = practice_log_set_day(&practice_log, d, true);
+    practice_log_t copy = practice_log;
+    if (log_mutex) xSemaphoreGive(log_mutex);
+    if (changed) log_store_save(&copy);
+}
+
+static void refresh_rtc_day(void)
+{
+    int y = 0, m = 0, d = 0;
+    if (!pcf_rtc_read_date(&y, &m, &d)) return;
+    uint32_t day = practice_log_date_to_day(y, m, d);
+    if (log_mutex) xSemaphoreTake(log_mutex, portMAX_DELAY);
+    bool changed = practice_log_set_day(&practice_log, day, true);
+    practice_log_t copy = practice_log;
+    if (log_mutex) xSemaphoreGive(log_mutex);
+    if (changed) log_store_save(&copy);
+}
+
+static void send_view(void);
+
+static void tick_practice_timers(void)
+{
+    uint32_t ms = now_ms();
+    if (ms - last_rtc_poll_ms >= 60000u) {
+        last_rtc_poll_ms = ms;
+        refresh_rtc_day();
+    }
+    bool dirty = false;
+    bool refresh_pomo_ui = false;
+    unsigned ev = POMO_EVT_NONE;
+    if (log_mutex) xSemaphoreTake(log_mutex, portMAX_DELAY);
+    ev = pomo_tick(&pomo, ms, &practice_log);
+    if (ev & POMO_EVT_LOG_DIRTY) dirty = true;
+    if (ev & POMO_EVT_DISPLAY) refresh_pomo_ui = true;
+
+    // Auto-accumulate active practice time when Pomodoro focus is NOT already counting.
+    if (actively_practicing() && !(pomo.view.running && pomo.view.phase == POMO_FOCUS)) {
+        uint32_t dt = ms - last_auto_tick_ms;
+        if (dt <= 5000u && (ms - last_activity_ms) <= 180000u) {
+            auto_accum_ms += dt;
+            if (auto_accum_ms >= 60000u) {
+                uint32_t secs = (auto_accum_ms / 1000u);
+                auto_accum_ms %= 1000u;
+                if (practice_log_add_seconds(&practice_log, secs)) {
+                    dirty = true;
+                }
+            }
+        }
+    } else {
+        auto_accum_ms = 0;
+    }
+    last_auto_tick_ms = ms;
+    practice_log_t copy = practice_log;
+    if (log_mutex) xSemaphoreGive(log_mutex);
+
+    if (dirty) log_store_save(&copy);
+    if (ev & POMO_EVT_FOCUS_DONE) audio_chime(true);
+    else if (ev & POMO_EVT_BREAK_DONE) audio_chime(false);
+    if (refresh_pomo_ui && (current_view == VIEW_POMO || current_view == VIEW_HEATMAP)) {
+        send_view();
+    }
+}
+
+static void sync_metronome(void)
+{
+    audio_metronome_set(&metro);
+}
+
+static void stop_metronome(void)
+{
+    if (metro.running) {
+        metro.running = false;
+        sync_metronome();
+    }
+}
+
 static void clear_recording(void)
 {
     flow_free(capture);
@@ -185,8 +317,12 @@ static void clear_recording(void)
 
 static void close_lesson(void)
 {
+    stop_metronome();
     clear_recording();
     guide = (guide_t){0};
+    browser = (browse_t){0};
+    jump_pos = 0;
+    metro_has_song = false;
     paused = needs_refresh = false;
     lesson_message = NULL;
     free(lesson);
@@ -195,16 +331,31 @@ static void close_lesson(void)
 
 static void send_view(void)
 {
+    practice_log_t snap;
+    log_snapshot(&snap);
     panel_view_t view = {
         .generation = generation, .kind = current_view, .page = page, .all = show_all,
         .visible = picker.visible, .total = picker.count, .reason = reason,
         .live = latest, .auto_open = auto_open,
+        .metro = metro, .metro_has_song = metro_has_song,
+        .pomo = pomo.view, .heatmap = heatmap_view_from_log(&snap),
     };
     if (current_view == VIEW_FLOW || current_view == VIEW_MATCHING ||
         current_view == VIEW_REPORT || current_view == VIEW_ISSUE) {
         view.scores[0] = lesson->score;
         view.connected = state == READY;
         if (report) view.flow = flow_view(report, cursor);
+    } else if (browsing() || current_view == VIEW_JUMP) {
+        view.scores[0] = lesson->score;
+        view.browse = browser.view;
+        view.jump = browse_jump_at(&browser, jump_pos);
+        view.connected = state == READY;
+    } else if (current_view == VIEW_METRONOME) {
+        if (metro_has_song && lesson) view.scores[0] = lesson->score;
+        view.connected = state == READY;
+    } else if (current_view == VIEW_MIDI_MON) {
+        view.mon = midi_mon;
+        view.connected = state == READY;
     } else if (guiding() || current_view == VIEW_LESSON || current_view == VIEW_FINISHED) {
         view.guide = guide.view;
         view.scores[0] = lesson->score;
@@ -381,6 +532,9 @@ static void midi_task(void *arg)
         }
         note_update_t update = {.connection = session, .group = live_notes_snapshot(&notes)};
         xQueueOverwrite(updates, &update);
+        mon_update_t mon_pkt = {.connection = session};
+        midi_mon_decode_entry(&mon_pkt.entry, packet.data, packet.len, packet.rx_ms);
+        (void)xQueueSend(mon_packets, &mon_pkt, 0);
     }
 }
 
@@ -412,6 +566,7 @@ static void clear_peer(void)
 
 static void start_scan(bool reconnect)
 {
+    stop_metronome();
     if (current_view == VIEW_FLOW || current_view == VIEW_MATCHING) {
         clear_recording();
         lesson_message = "连弹中断 请重新弹";
@@ -498,8 +653,11 @@ static void disconnected(void)
     bool reconnect = state == READY;
     clear_peer();
     if (reconnect && (current_view == VIEW_REPORT || current_view == VIEW_ISSUE ||
-                      current_view == VIEW_MATCHING)) {
-        // A completed performance can still be reviewed with the piano off.
+                      current_view == VIEW_MATCHING || browsing() ||
+                      current_view == VIEW_JUMP || current_view == VIEW_METRONOME ||
+                      current_view == VIEW_POMO || current_view == VIEW_HEATMAP ||
+                      current_view == VIEW_MIDI_MON)) {
+        // Offline score viewing, metronome and completed reviews continue without the piano.
         state = CHOOSING;
         memset(&picker, 0, sizeof(picker));
         page = 0;
@@ -568,6 +726,9 @@ static void receive_card(const card_result_t *result)
         close_lesson();
         lesson = result->song;
         guide_begin(&guide, lesson);
+        browse_begin(&browser, lesson);
+        metro_init(&metro, lesson->score.bpm, lesson->steps[0].beats, lesson->steps[0].unit);
+        metro_has_song = true;
         auto_open = false;
         present(VIEW_LESSON);
     } else {
@@ -577,8 +738,29 @@ static void receive_card(const card_result_t *result)
     }
 }
 
+static void open_metronome(view_kind_t back, bool with_song)
+{
+    metro_return = back;
+    if (with_song && lesson) {
+        if (!metro_has_song) {
+            const score_step_t *step = back == VIEW_BROWSE ? &browser.view.target : &lesson->steps[0];
+            stop_metronome();
+            metro_init(&metro, lesson->score.bpm, step->beats, step->unit);
+            metro_has_song = true;
+        }
+    } else {
+        if (metro_has_song || !metro.bpm) {
+            stop_metronome();
+            metro_init(&metro, METRO_DEFAULT_BPM, 4, 4);
+        }
+        metro_has_song = false;
+    }
+    present(VIEW_METRONOME);
+}
+
 static void start_guide(bool restart)
 {
+    stop_metronome();
     if (restart) {
         if (drill) guide_measure(&guide, lesson, flow_view(report, cursor).issue.group);
         else guide_begin(&guide, lesson);
@@ -628,6 +810,7 @@ static const char *flow_error(flow_status_t status)
 
 static void start_flow(void)
 {
+    stop_metronome();
     clear_recording();
     guide_begin(&guide, lesson);
     paused = false;
@@ -690,6 +873,7 @@ static void poll_keys(void)
     key_press_t key;
     unsigned count = uxQueueMessagesWaiting(presses);
     while (count-- && xQueueReceive(presses, &key, 0) == pdTRUE) {
+        note_activity();
         if (capture && key.take == record_id) {
             if (key.pitch == END_OF_TAKE) {
                 input_loss(); // the decoder may have reported a loss just before this marker
@@ -725,13 +909,111 @@ static void handle_input(const panel_input_t *in)
     if (in->generation != generation) {
         return;
     }
+    note_activity();
     int cmd = in->action;
-    if (cmd == ACT_TRANSFER && (current_view == VIEW_CATALOG || current_view == VIEW_TRANSFER_ERROR)) {
+    if (cmd == ACT_MIDI_MON && (current_view == VIEW_READY ||
+                                (current_view == VIEW_LESSON && !paused))) {
+        mon_return = current_view;
+        auto_open = false;
+        mon_dirty = false;
+        last_mon_draw = esp_timer_get_time() / 1000;
+        present(VIEW_MIDI_MON);
+    } else if (current_view == VIEW_MIDI_MON) {
+        if (cmd == ACT_BACK) {
+            mon_dirty = false;
+            view_kind_t back = (state == READY || mon_return != VIEW_READY) ? mon_return : VIEW_LIST;
+            present(back);
+        } else if (cmd == ACT_MON_PAUSE) {
+            midi_mon_toggle_pause(&midi_mon);
+            mon_dirty = false;
+            last_mon_draw = esp_timer_get_time() / 1000;
+            present(VIEW_MIDI_MON);
+        } else if (cmd == ACT_MON_CLEAR) {
+            midi_mon_reset(&midi_mon);
+            mon_dirty = false;
+            last_mon_draw = esp_timer_get_time() / 1000;
+            present(VIEW_MIDI_MON);
+        }
+    } else if (cmd == ACT_POMO && (current_view == VIEW_LIST || current_view == VIEW_READY ||
+                            (current_view == VIEW_LESSON && !paused))) {
+        pomo_return = current_view;
+        present(VIEW_POMO);
+    } else if (current_view == VIEW_HEATMAP) {
+        if (cmd == ACT_BACK) present(VIEW_POMO);
+    } else if (current_view == VIEW_POMO) {
+        if (cmd == ACT_BACK) {
+            present(pomo_return);
+        } else if (cmd == ACT_HEATMAP) {
+            refresh_rtc_day();
+            present(VIEW_HEATMAP);
+        } else if (cmd == ACT_POMO_TOGGLE) {
+            pomo_toggle(&pomo, now_ms());
+            present(VIEW_POMO);
+        } else if (cmd == ACT_POMO_STOP) {
+            pomo_stop(&pomo);
+            present(VIEW_POMO);
+        } else if (cmd == ACT_STEP_M5 || cmd == ACT_STEP_P5) {
+            pomo_adjust_focus(&pomo, cmd == ACT_STEP_M5 ? -5 : 5);
+            present(VIEW_POMO);
+        }
+    } else if (cmd == ACT_TRANSFER && (current_view == VIEW_CATALOG || current_view == VIEW_TRANSFER_ERROR)) {
+        stop_metronome();
         catalog_page = 0;
         present(VIEW_TRANSFER_START);
         transfer_id = generation;
         card_request_t request = {.generation = generation, .share = true};
         xQueueOverwrite(card_requests, &request);
+    } else if (current_view == VIEW_METRONOME) {
+        if (cmd == ACT_BACK) {
+            if (metro_return == VIEW_LIST) stop_metronome();
+            present(metro_return);
+        } else if (cmd == ACT_METRO_TOGGLE) {
+            metro.running = !metro.running;
+            sync_metronome();
+            present(VIEW_METRONOME);
+        } else if (cmd == ACT_METRO_METER) {
+            metro_cycle_meter(&metro);
+            if (metro.running) sync_metronome();
+            present(VIEW_METRONOME);
+        } else if (cmd == ACT_STEP_M5 || cmd == ACT_STEP_M1 ||
+                   cmd == ACT_STEP_P1 || cmd == ACT_STEP_P5) {
+            int delta = cmd == ACT_STEP_M5 ? -5 : cmd == ACT_STEP_M1 ? -1 :
+                        cmd == ACT_STEP_P1 ? 1 : 5;
+            metro_adjust_bpm(&metro, delta);
+            if (metro.running) sync_metronome();
+            present(VIEW_METRONOME);
+        }
+    } else if (current_view == VIEW_JUMP) {
+        if (cmd == ACT_BACK) {
+            present(VIEW_BROWSE);
+        } else if (cmd == ACT_CONFIRM) {
+            browse_jump_apply(&browser, jump_pos);
+            present(VIEW_BROWSE);
+        } else if (cmd == ACT_STEP_M5 || cmd == ACT_STEP_M1 ||
+                   cmd == ACT_STEP_P1 || cmd == ACT_STEP_P5) {
+            int delta = cmd == ACT_STEP_M5 ? -5 : cmd == ACT_STEP_M1 ? -1 :
+                        cmd == ACT_STEP_P1 ? 1 : 5;
+            jump_pos = browse_jump_step(&browser, jump_pos, delta).pos;
+            present(VIEW_JUMP);
+        }
+    } else if (browsing()) {
+        if (cmd == ACT_BACK) {
+            present(VIEW_LESSON);
+        } else if (cmd == ACT_METRONOME) {
+            open_metronome(VIEW_BROWSE, true);
+        } else if (cmd == ACT_JUMP) {
+            jump_pos = browser.view.measure_pos;
+            present(VIEW_JUMP);
+        } else if (cmd == ACT_PLAIN) {
+            present(current_view == VIEW_BROWSE ? VIEW_BROWSE_PLAIN : VIEW_BROWSE);
+        } else if (cmd == ACT_OCTAVES) {
+            browse_toggle_octaves(&browser);
+            present(current_view);
+        } else if (cmd == ACT_PREV || cmd == ACT_NEXT) {
+            if (browse_step(&browser, cmd == ACT_NEXT ? 1 : -1)) {
+                present(current_view);
+            }
+        }
     } else if (sharing() || current_view == VIEW_TRANSFER_ERROR) {
         if (cmd == ACT_BACK) request_card(0);
     } else if (cmd == ACT_CATALOG && (current_view == VIEW_LIST || current_view == VIEW_READY ||
@@ -772,8 +1054,13 @@ static void handle_input(const panel_input_t *in)
             close_lesson();
             present(VIEW_CATALOG);
         } else if (cmd == ACT_CHOOSE_DEVICE && state == CHOOSING) {
+            stop_metronome();
             if (picker.visible) present(VIEW_LIST);
             else start_scan(false);
+        } else if (cmd == ACT_BROWSE && current_view == VIEW_LESSON && !paused && lesson) {
+            present(VIEW_BROWSE);
+        } else if (cmd == ACT_METRONOME && current_view == VIEW_LESSON && !paused && lesson) {
+            open_metronome(VIEW_LESSON, true);
         } else if (state == READY && cmd == ACT_FLOW && !paused && !drill) {
             start_flow();
         } else if (state == READY && (cmd == ACT_RESTART || cmd == ACT_START)) {
@@ -800,6 +1087,7 @@ static void handle_input(const panel_input_t *in)
             present(VIEW_CATALOG);
         }
     } else if (cmd == ACT_PRACTICE && state == READY && current_view == VIEW_READY) {
+        stop_metronome();
         auto_open = false;
         present(VIEW_STAFF);
     } else if (cmd == ACT_PLAIN && state == READY) {
@@ -828,7 +1116,9 @@ static void handle_input(const panel_input_t *in)
         state = CHOOSING;
         present(VIEW_LIST);
     } else if (state == CHOOSING) {
-        if (cmd == ACT_FILTER) {
+        if (cmd == ACT_METRONOME && current_view == VIEW_LIST) {
+            open_metronome(VIEW_LIST, false);
+        } else if (cmd == ACT_FILTER) {
             show_all = !show_all;
             picker.visible = show_all ? picker.count : instrument_count;
             page = 0;
@@ -854,10 +1144,31 @@ static void poll_input(struct ble_npl_event *event)
     card_result_t completed;
     if (xQueueReceive(card_results, &completed, 0) == pdTRUE) receive_card(&completed);
     poll_keys();
+    tick_practice_timers();
     note_update_t update;
     if (xQueueReceive(updates, &update, 0) == pdTRUE &&
         state == READY && update.connection == connection) {
         latest = update.group;
+        if (latest.count) note_activity();
+    }
+    mon_update_t mon_pkt;
+    unsigned mon_count = uxQueueMessagesWaiting(mon_packets);
+    while (mon_count-- && xQueueReceive(mon_packets, &mon_pkt, 0) == pdTRUE) {
+        if (state == READY && mon_pkt.connection == connection) {
+            note_activity();
+            if (!midi_mon.paused) {
+                midi_mon_push_entry(&midi_mon, &mon_pkt.entry);
+                if (current_view == VIEW_MIDI_MON) mon_dirty = true;
+            }
+        }
+    }
+    if (current_view == VIEW_MIDI_MON && mon_dirty) {
+        int64_t now = esp_timer_get_time() / 1000;
+        if (now - last_mon_draw >= 350) {
+            last_mon_draw = now;
+            mon_dirty = false;
+            send_view();
+        }
     }
     if (state == READY && (current_view == VIEW_STAFF || current_view == VIEW_PLAIN ||
                            (current_view == VIEW_READY && auto_open && latest.count))) {
@@ -1094,18 +1405,38 @@ void app_main(void)
 {
     ESP_ERROR_CHECK(board_power_on());
     ESP_ERROR_CHECK(nvs_flash_init());
+    log_mutex = xSemaphoreCreateMutex();
+    log_store_load(&practice_log);
+    pomo_init(&pomo);
+    metro_init(&metro, METRO_DEFAULT_BPM, 4, 4);
+    last_activity_ms = last_auto_tick_ms = now_ms();
+    transfer_set_log_hooks((transfer_log_hooks_t){
+        .snapshot = log_snapshot,
+        .sync_time = log_sync_from_phone,
+    });
+    esp_err_t i2c_rc = board_i2c_init();
+    if (i2c_rc != ESP_OK) {
+        ESP_LOGW(TAG, "Shared I2C init: %s", esp_err_to_name(i2c_rc));
+    } else {
+        if (pcf_rtc_init() == ESP_OK) refresh_rtc_day();
+        esp_err_t audio_rc = audio_init();
+        if (audio_rc != ESP_OK) {
+            ESP_LOGW(TAG, "Audio init: %s", esp_err_to_name(audio_rc));
+        }
+    }
     packets = xQueueCreate(24, sizeof(notification_t));
     views = xQueueCreate(1, sizeof(panel_view_t));
     inputs = xQueueCreate(6, sizeof(panel_input_t));
     displayed = xQueueCreate(1, sizeof(panel_view_t));
     updates = xQueueCreate(1, sizeof(note_update_t));
+    mon_packets = xQueueCreate(16, sizeof(mon_update_t));
     card_requests = xQueueCreate(1, sizeof(card_request_t));
     card_results = xQueueCreate(1, sizeof(card_result_t));
     compare_requests = xQueueCreate(1, sizeof(flow_job_t));
     compare_results = xQueueCreate(1, sizeof(flow_job_t));
     presses = xQueueCreate(256, sizeof(key_press_t));
     input_errors = xQueueCreate(1, sizeof(uint32_t));
-    if (!packets || !views || !inputs || !displayed || !updates ||
+    if (!packets || !views || !inputs || !displayed || !updates || !mon_packets ||
         !card_requests || !card_results || !presses || !input_errors ||
         !compare_requests || !compare_results ||
         xTaskCreate(compare_task, "compare", 4096, NULL, 2, NULL) != pdPASS ||

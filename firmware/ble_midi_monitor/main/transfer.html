@@ -44,9 +44,35 @@ li b,li small{display:block}
 li b{font-weight:560}
 li small{font-size:13px;margin-top:2px}
 footer{color:var(--muted);font-size:13px;margin-top:23px}
+.stats{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:18px;margin-bottom:24px}
+.stats-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
+.metric{background:var(--pale);border-radius:12px;padding:10px 12px}
+.metric b{display:block;font-size:20px;color:var(--accent);font-variant-numeric:tabular-nums}
+.metric small{font-size:12px}
+.hm-wrap{overflow-x:auto;padding-bottom:4px}
+.hm-grid{display:grid;grid-template-rows:repeat(7,13px);grid-auto-flow:column;grid-auto-columns:13px;gap:3px;width:max-content}
+.hm-cell{width:13px;height:13px;border-radius:3px;border:0;padding:0;background:#ebedf0}
+.hm-cell[data-l="1"]{background:#9be9a8}
+.hm-cell[data-l="2"]{background:#40c463}
+.hm-cell[data-l="3"]{background:#30a14e}
+.hm-cell[data-l="4"]{background:#216e39}
+.hm-cell.empty{visibility:hidden;pointer-events:none}
+.hm-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:13px;color:var(--muted)}
+.hm-legend{display:flex;align-items:center;gap:4px}
+.hm-legend i{display:inline-block;width:11px;height:11px;border-radius:2px;background:#ebedf0}
+.hm-legend i[data-l="1"]{background:#9be9a8}
+.hm-legend i[data-l="2"]{background:#40c463}
+.hm-legend i[data-l="3"]{background:#30a14e}
+.hm-legend i[data-l="4"]{background:#216e39}
 @media(prefers-color-scheme:dark){
 :root{--ink:#f2f7ef;--muted:#a8bdb4;--paper:#10201c;--card:#172b25;--line:#2c453e;--accent:#84dbb7;--pale:#203731;--error:#ffb19a}
 svg,#send{color:#10201c}
+.hm-cell,.hm-legend i{background:#22352f}
+.hm-cell[data-l="1"],.hm-legend i[data-l="1"]{background:#0e4429}
+.hm-cell[data-l="2"],.hm-legend i[data-l="2"]{background:#006d32}
+.hm-cell[data-l="3"],.hm-legend i[data-l="3"]{background:#26a641}
+.hm-cell[data-l="4"],.hm-legend i[data-l="4"]{background:#39d353}
 }
 </style>
 <script defer src="/compare.js"></script>
@@ -74,6 +100,19 @@ svg,#send{color:#10201c}
 <button type="submit" id="send" disabled>传到谱架</button>
 <div role="status" aria-live="polite" id="status"></div>
 </form>
+<section class="stats" id="statsCard" hidden>
+<div class="stats-head"><h2>练琴热力图</h2><small id="syncNote">已同步手机日期</small></div>
+<div class="metrics">
+<div class="metric"><b id="mToday">0 分</b><small>今日练琴</small></div>
+<div class="metric"><b id="mStreak">0 天</b><small>连续打卡</small></div>
+<div class="metric"><b id="mTotal">0 分</b><small>累计时长</small></div>
+</div>
+<div class="hm-wrap"><div class="hm-grid" id="hmGrid" role="group" aria-label="近 16 周练琴热力图"></div></div>
+<div class="hm-foot">
+<span id="hmTip">轻点方格查看当日时长</span>
+<div class="hm-legend"><span>少</span><i></i><i data-l="1"></i><i data-l="2"></i><i data-l="3"></i><i data-l="4"></i><span>多</span></div>
+</div>
+</section>
 <section>
 <div><h2>卡中曲谱 <span id="count"></span></h2><button id="reload" type="button">刷新曲库</button></div>
 <ol id="tracks"></ol>

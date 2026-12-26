@@ -58,6 +58,9 @@ static void test_screens(void)
     v.visible = 3;
     v.total = 5;
     assert(panel_tap(&v, 10, 25) == ACT_NONE);
+    assert(panel_tap(&v, 90, 18) == ACT_POMO);
+    assert(panel_tap(&v, 115, 18) == ACT_METRONOME);
+    assert(panel_tap(&v, 160, 18) == ACT_CATALOG);
     assert(panel_tap(&v, 22, 70) == 1 && panel_tap(&v, 188, 132) == 2);
     assert(panel_tap(&v, 35, 176) == ACT_SCAN);
     assert(panel_tap(&v, 100, 176) == ACT_FILTER);
@@ -74,6 +77,8 @@ static void test_screens(void)
     check_frame(&v);
     v.kind = VIEW_READY;
     check_frame(&v);
+    assert(panel_tap(&v, 50, 18) == ACT_MIDI_MON);
+    assert(panel_tap(&v, 100, 18) == ACT_POMO);
     assert(panel_tap(&v, 60, 99) == ACT_NONE && panel_tap(&v, 50, 180) == ACT_SCAN);
     assert(panel_tap(&v, 150, 180) == ACT_PRACTICE);
     v.kind = VIEW_STAFF;
@@ -226,7 +231,11 @@ static void test_lesson(void)
     v.scores[0] = (card_score_t){.title="晨光练习曲 双手版", .bpm=80, .measures=4, .groups=16};
     v.guide = (guide_view_t){.total = 16,
         .target = {.measure = 1, .beat = 1, .notes = {48,60}, .upper = 2, .count = 2}};
+    assert(panel_tap(&v, 123, 18) == ACT_MIDI_MON);
     assert(panel_tap(&v, 120, 176) == ACT_CHOOSE_DEVICE);
+    assert(panel_tap(&v, 35, 126) == ACT_BROWSE);
+    assert(panel_tap(&v, 100, 126) == ACT_METRONOME);
+    assert(panel_tap(&v, 165, 126) == ACT_POMO);
     check_frame(&v);
     v.connected = true;
     assert(panel_tap(&v, 120, 176) == ACT_START);
@@ -604,6 +613,111 @@ static void test_tuplet_hints(void)
     assert(memcmp(normal,marked,PANEL_BYTES));
 }
 
+static void test_browse_and_metronome(void)
+{
+    panel_view_t v = {.kind = VIEW_BROWSE};
+    v.scores[0] = (card_score_t){.title = "晨光练习曲 双手版", .bpm = 80, .measures = 4, .groups = 16};
+    v.metro = (metro_config_t){.bpm = 80, .beats = 4, .unit = 4, .accent = true};
+    v.browse = (browse_view_t){
+        .index = 2, .total = 16, .measure_pos = 0, .measure_count = 4,
+        .target = {.measure = 1, .beat = 3, .count = 2, .notes = {48, 64}, .upper = 2},
+    };
+    assert(panel_tap(&v, 20, 15) == ACT_BACK);
+    assert(panel_tap(&v, 98, 15) == ACT_JUMP);
+    assert(panel_tap(&v, 172, 15) == ACT_METRONOME);
+    assert(panel_tap(&v, 20, 180) == ACT_PREV);
+    assert(panel_tap(&v, 100, 180) == ACT_PLAIN);
+    assert(panel_tap(&v, 176, 180) == ACT_NEXT);
+    check_frame(&v);
+
+    v.metro.running = true;
+    check_frame(&v);
+
+    v.kind = VIEW_BROWSE_PLAIN;
+    assert(panel_tap(&v, 20, 100) == ACT_PREV);
+    assert(panel_tap(&v, 100, 100) == ACT_PLAIN);
+    assert(panel_tap(&v, 180, 100) == ACT_NEXT);
+    check_frame(&v);
+
+    v.kind = VIEW_JUMP;
+    v.jump = (browse_jump_t){.measure = 2, .pos = 1, .count = 4, .group = 4};
+    assert(panel_tap(&v, 20, 120) == ACT_STEP_M5);
+    assert(panel_tap(&v, 70, 120) == ACT_STEP_M1);
+    assert(panel_tap(&v, 120, 120) == ACT_STEP_P1);
+    assert(panel_tap(&v, 175, 120) == ACT_STEP_P5);
+    assert(panel_tap(&v, 40, 175) == ACT_BACK);
+    assert(panel_tap(&v, 140, 175) == ACT_CONFIRM);
+    check_frame(&v);
+
+    v.kind = VIEW_METRONOME;
+    v.metro_has_song = true;
+    assert(panel_tap(&v, 160, 16) == ACT_METRO_METER);
+    assert(panel_tap(&v, 20, 120) == ACT_STEP_M5);
+    assert(panel_tap(&v, 70, 120) == ACT_STEP_M1);
+    assert(panel_tap(&v, 120, 120) == ACT_STEP_P1);
+    assert(panel_tap(&v, 175, 120) == ACT_STEP_P5);
+    assert(panel_tap(&v, 40, 175) == ACT_BACK);
+    assert(panel_tap(&v, 140, 175) == ACT_METRO_TOGGLE);
+    check_frame(&v);
+
+    v.metro_has_song = false;
+    v.metro.running = false;
+    v.metro.beats = 1;
+    v.metro.accent = false;
+    check_frame(&v);
+
+    // Pomodoro & GitHub-style 5-level heatmap screens.
+    practice_log_t log;
+    practice_log_init(&log, practice_log_date_to_day(2026, 12, 24), true);
+    static const uint16_t demo[14] = {35, 20, 65, 0, 12, 45, 70, 25, 0, 10, 50, 30, 80, 15};
+    for (unsigned i = 0; i < HEATMAP_DAYS; ++i) {
+        log.minutes[i] = demo[(i * 3u + i / 7u) % 14u];
+        log.total_minutes += log.minutes[i];
+    }
+    log.minutes[0] = 35; log.minutes[1] = 50; log.minutes[2] = 25; log.minutes[3] = 75;
+    log.pomodoros_today = 2;
+
+    v.kind = VIEW_POMO;
+    v.pomo = (pomo_view_t){.phase = POMO_IDLE, .focus_min = 25, .break_min = 5, .remaining_sec = 1500};
+    v.heatmap = heatmap_view_from_log(&log);
+    assert(panel_tap(&v, 160, 16) == ACT_HEATMAP);
+    assert(panel_tap(&v, 50, 120) == ACT_STEP_M5);
+    assert(panel_tap(&v, 150, 120) == ACT_STEP_P5);
+    assert(panel_tap(&v, 40, 175) == ACT_BACK);
+    assert(panel_tap(&v, 140, 175) == ACT_POMO_TOGGLE);
+    check_frame(&v);
+
+    v.pomo.phase = POMO_FOCUS;
+    v.pomo.running = true;
+    v.pomo.remaining_sec = 18 * 60 + 42;
+    assert(panel_tap(&v, 100, 120) == ACT_POMO_STOP);
+    check_frame(&v);
+
+    v.kind = VIEW_HEATMAP;
+    assert(panel_tap(&v, 25, 16) == ACT_BACK);
+    assert(panel_tap(&v, 100, 100) == ACT_NONE);
+    check_frame(&v);
+
+    // MIDI raw data test monitor screen.
+    v.kind = VIEW_MIDI_MON;
+    v.connected = true;
+    midi_mon_reset(&v.mon);
+    assert(panel_tap(&v, 30, 175) == ACT_BACK);
+    assert(panel_tap(&v, 100, 175) == ACT_MON_PAUSE);
+    assert(panel_tap(&v, 165, 175) == ACT_MON_CLEAR);
+    assert(panel_tap(&v, 100, 90) == ACT_NONE);
+    check_frame(&v);
+    const uint8_t pkt1[] = {0x87, 0xe8, 0x90, 60, 82};
+    const uint8_t pkt2[] = {0x80, 0x82, 0xb0, 64, 127};
+    const uint8_t pkt3[] = {0x80, 0x85, 0x90, 60, 80, 64, 75, 67, 70};
+    midi_mon_record_packet(&v.mon, pkt1, sizeof(pkt1), 100);
+    midi_mon_record_packet(&v.mon, pkt2, sizeof(pkt2), 200);
+    midi_mon_record_packet(&v.mon, pkt3, sizeof(pkt3), 300);
+    check_frame(&v);
+    midi_mon_toggle_pause(&v.mon);
+    check_frame(&v);
+}
+
 int main(int argc, char **argv)
 {
     preview = argc == 2 && strcmp(argv[1], "--render") == 0;
@@ -619,6 +733,7 @@ int main(int argc, char **argv)
     test_octave_lines();
     test_source_notation();
     test_tuplet_hints();
+    test_browse_and_metronome();
     if (!preview) {
         puts("Panel tests passed");
     }

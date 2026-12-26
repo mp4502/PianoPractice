@@ -28,6 +28,12 @@ static bool wifi_ready, wifi_started;
 static atomic_bool closing;
 static catalog_t *library;
 static char origin[24], token[33];
+static transfer_log_hooks_t log_hooks;
+
+void transfer_set_log_hooks(transfer_log_hooks_t hooks)
+{
+    log_hooks = hooks;
+}
 
 static esp_err_t reject(httpd_req_t *req, const char *status, const char *error)
 {
@@ -110,6 +116,82 @@ static esp_err_t upload(httpd_req_t *req)
     }
 }
 
+static esp_err_t send_stats(httpd_req_t *req)
+{
+    practice_log_t snap;
+    practice_log_init(&snap, LOG_DEFAULT_DAY, false);
+    if (log_hooks.snapshot) log_hooks.snapshot(&snap);
+    int y = 2026, m = 1, d = 1;
+    practice_log_day_to_date(snap.today_day, &y, &m, &d);
+    httpd_resp_set_type(req, "application/json");
+    char head[192];
+    snprintf(head, sizeof(head),
+             "{\"today\":\"%04d-%02d-%02d\",\"synced\":%s,\"todayMin\":%u,"
+             "\"streak\":%u,\"totalMin\":%u,\"pomodoros\":%u,\"days\":[",
+             y, m, d, snap.time_synced ? "true" : "false",
+             (unsigned)snap.minutes[0], (unsigned)practice_log_streak(&snap),
+             (unsigned)snap.total_minutes, (unsigned)snap.pomodoros_today);
+    if (httpd_resp_sendstr_chunk(req, head) != ESP_OK) return ESP_FAIL;
+    char buf[128];
+    size_t used = 0;
+    for (unsigned i = 0; i < 112; ++i) {
+        int n = snprintf(buf + used, sizeof(buf) - used, "%s%u", i ? "," : "",
+                         (unsigned)practice_log_day_minutes(&snap, i));
+        used += (size_t)n;
+        if (used > sizeof(buf) - 16) {
+            if (httpd_resp_send_chunk(req, buf, (ssize_t)used) != ESP_OK) return ESP_FAIL;
+            used = 0;
+        }
+    }
+    if (used && httpd_resp_send_chunk(req, buf, (ssize_t)used) != ESP_OK) return ESP_FAIL;
+    if (httpd_resp_sendstr_chunk(req, "]}") != ESP_OK) return ESP_FAIL;
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
+static bool parse_int_field(const char *json, const char *key, int *out)
+{
+    char needle[20];
+    snprintf(needle, sizeof(needle), "\"%s\":", key);
+    const char *p = strstr(json, needle);
+    if (!p) return false;
+    p += strlen(needle);
+    while (*p == ' ') ++p;
+    if (*p < '0' || *p > '9') return false;
+    int v = 0;
+    while (*p >= '0' && *p <= '9') {
+        v = v * 10 + (*p++ - '0');
+        if (v > 9999) return false;
+    }
+    *out = v;
+    return true;
+}
+
+static esp_err_t sync_time_req(httpd_req_t *req)
+{
+    if (!matches(req, "Origin", origin) || !matches(req, "X-Piano-Session", token)) {
+        return reject(req, "403 Forbidden", "session");
+    }
+    if (!req->content_len || req->content_len > 160) {
+        return reject(req, "400 Bad Request", "invalid");
+    }
+    char body[164];
+    size_t got = 0;
+    while (got < req->content_len) {
+        int n = httpd_req_recv(req, body + got, req->content_len - got);
+        if (n <= 0) return reject(req, "408 Request Timeout", "session");
+        got += (size_t)n;
+    }
+    body[got] = 0;
+    int y = 0, m = 0, d = 0, hh = 0, mm = 0, ss = 0;
+    if (!parse_int_field(body, "year", &y) || !parse_int_field(body, "month", &m) ||
+        !parse_int_field(body, "day", &d) || !parse_int_field(body, "hour", &hh) ||
+        !parse_int_field(body, "min", &mm) || !parse_int_field(body, "sec", &ss)) {
+        return reject(req, "400 Bad Request", "invalid");
+    }
+    if (log_hooks.sync_time) log_hooks.sync_time(y, m, d, hh, mm, ss);
+    return send_stats(req);
+}
+
 static esp_err_t serve(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -119,8 +201,14 @@ static esp_err_t serve(httpd_req_t *req)
     if (atomic_load(&closing) || !matches(req, "Host", origin + strlen("http://"))) {
         return reject(req, "403 Forbidden", "session");
     }
-    if (req->method == HTTP_POST) return upload(req);
-    if (!req->user_ctx) return list_scores(req);
+    if (req->method == HTTP_POST) {
+        if (!strcmp(req->uri, "/api/time")) return sync_time_req(req);
+        return upload(req);
+    }
+    if (!req->user_ctx) {
+        if (!strcmp(req->uri, "/api/stats")) return send_stats(req);
+        return list_scores(req);
+    }
     httpd_resp_set_type(req, req->user_ctx == html ? "text/html; charset=utf-8" : "text/javascript; charset=utf-8");
     return httpd_resp_sendstr(req, req->user_ctx);
 }
@@ -205,7 +293,8 @@ bool transfer_start(catalog_t *catalog, transfer_info_t *out)
     if (httpd_start(&server, &http) == ESP_OK &&
         add_route("/", HTTP_GET, html) && add_route("/compare.js", HTTP_GET, compare_js) &&
         add_route("/score.js", HTTP_GET, score_js) && add_route("/transfer.js", HTTP_GET, script) &&
-        add_route("/api/library", HTTP_GET, NULL) && add_route("/api/scores", HTTP_POST, NULL)) {
+        add_route("/api/library", HTTP_GET, NULL) && add_route("/api/scores", HTTP_POST, NULL) &&
+        add_route("/api/stats", HTTP_GET, NULL) && add_route("/api/time", HTTP_POST, NULL)) {
         return true;
     }
 fail:

@@ -9,7 +9,7 @@ const encode = p => fs.readFileSync(path.resolve(__dirname, p)).toString('base64
 try {
   const wasm = path.join(temp, 'preview.wasm');
   const compiler = process.env.WASI_CC || 'zig';
-  const sources = ['panel', 'staff', 'card_score', 'guide', 'flow'].map(n => '../main/' + n + '.c');
+  const sources = ['panel', 'staff', 'card_score', 'guide', 'browse', 'metronome', 'pomodoro', 'practice_log', 'flow', 'ble_midi', 'midi_monitor'].map(n => '../main/' + n + '.c');
   execFileSync(compiler, [
     ...process.env.WASI_CC ? [] : ['cc'], '-target', 'wasm32-wasi', '-mexec-model=reactor',
     '-Oz', '-Wall', '-Wextra', '-Werror', '-I../main', '-Wl,--strip-all', '-Wl,-z,stack-size=131072',

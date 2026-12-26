@@ -10,6 +10,8 @@
   const fail=message=>{el.exportInfo.hidden=true;el.error.textContent=message;el.error.hidden=false;};
   const clear=()=>{el.exportInfo.hidden=el.error.hidden=true;el.error.textContent='';};
   const audio=globalThis.InkAudio(fail);
+  const pomodoro=globalThis.InkPomodoro&&el.pomoSection?globalThis.InkPomodoro.mount(el.pomoSection,el.pomoBadge):null;
+  const midiMonitor=globalThis.InkMidiMonitor&&el.midiMonitor?globalThis.InkMidiMonitor.mount(el.midiMonitor,el.midiTest,el.midi):null;
   const state={
     score:null,builtin:true,mode:'step',page:0,selection:null,events:[],guide:null,take:null,
     review:null,drill:false,deck:true,octave:3
@@ -305,8 +307,10 @@
     compare(arr,'示例');
   }
   function input(n,ms,simulated=false) {
+    if (simulated) midiMonitor?.pushSimulated(n,ms);
     if (state.mode==='review'||finished()||n<21||n>108) return;
     clear();
+    pomodoro?.activity();
     if (simulated) audio.play([[[n],0]]);
     else audio.stop();
     if (stepping()) {
@@ -441,6 +445,15 @@
   }
   el.scoreFile.onchange=()=>read(el.scoreFile,true);
   el.takeFile.onchange=()=>read(el.takeFile,false);
-  if (globalThis.attachKeyboard) globalThis.attachKeyboard(el,input,fail,clear);
+  if (globalThis.attachKeyboard) {
+    globalThis.attachKeyboard(
+      el,
+      input,
+      fail,
+      clear,
+      midiMonitor?(data,ts,src)=>midiMonitor.pushRaw(data,ts,src):null,
+      midiMonitor?name=>midiMonitor.setPort(name):null
+    );
+  }
   loadScore(demo(),true);
 })();

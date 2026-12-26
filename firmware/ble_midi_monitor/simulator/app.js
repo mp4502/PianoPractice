@@ -11,6 +11,85 @@
   const engine = InkAudio(message);
   let device, current, base = 36;
 
+  // Browser-side metronome synthesis mirroring firmware/main/metronome.c.
+  const metroAudio = (() => {
+    let ctx = null, timer = null, nextTime = 0, beat = 0;
+    let cfg = {running: 0, bpm: 80, beats: 4, unit: 4, accent: 1};
+    function click(t, accent) {
+      const osc = ctx.createOscillator(), osc2 = ctx.createOscillator(), gain = ctx.createGain();
+      const freq = accent ? 1320 : 880;
+      osc.frequency.value = freq;
+      osc2.frequency.value = freq * 2;
+      const g2 = ctx.createGain();
+      g2.gain.value = 0.25;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(accent ? 0.32 : 0.2, t + 0.001);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.022);
+      osc.connect(gain);
+      osc2.connect(g2);
+      g2.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t); osc2.start(t);
+      osc.stop(t + 0.025); osc2.stop(t + 0.025);
+    }
+    function tick() {
+      if (!cfg.running || !ctx) return;
+      const interval = 240 / (cfg.bpm * cfg.unit);
+      while (nextTime < ctx.currentTime + 0.14) {
+        click(nextTime, cfg.accent && beat === 0);
+        beat = (beat + 1) % cfg.beats;
+        nextTime += interval;
+      }
+    }
+    function stop() {
+      clearInterval(timer);
+      timer = null;
+      cfg.running = 0;
+    }
+    function sync(next) {
+      if (!next?.running) { stop(); return; }
+      const wasRunning = !!cfg.running;
+      cfg = {...next};
+      try {
+        const Engine = window.AudioContext || window.webkitAudioContext;
+        if (!ctx) ctx = new Engine();
+        if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+        if (!wasRunning) {
+          beat = 0;
+          nextTime = ctx.currentTime + 0.02;
+          timer = setInterval(tick, 40);
+          tick();
+        } else {
+          beat %= cfg.beats;
+        }
+      } catch {
+        stop();
+        message('当前浏览器未启用音频，节拍器无法发声。');
+      }
+    }
+    return {sync, stop};
+  })();
+
+  function playChime(focusDone) {
+    try {
+      const Engine = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Engine();
+      const seq = focusDone ? [[1047, 0, .14], [1319, .14, .14], [1568, .28, .25]]
+                            : [[784, 0, .14], [1047, .14, .22]];
+      const start = ctx.currentTime + 0.02;
+      for (const [f, off, dur] of seq) {
+        const osc = ctx.createOscillator(), g = ctx.createGain();
+        osc.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, start + off);
+        g.gain.linearRampToValueAtTime(0.2, start + off + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, start + off + dur);
+        osc.connect(g); g.connect(ctx.destination);
+        osc.start(start + off); osc.stop(start + off + dur + 0.03);
+      }
+      setTimeout(() => ctx.close().catch(() => {}), 800);
+    } catch {}
+  }
+
   function message(text = '') {
     el('notice').textContent = text;
     el('notice').hidden = !text;
@@ -86,6 +165,7 @@
 
   function choose(slot) {
     engine.stop();
+    metroAudio.stop();
     device.choose(slot);
     message();
     update();
@@ -115,7 +195,7 @@
 
   function keyboardInput(note) {
     if (current.mode === 'lesson') tap(92);
-    if (current.mode === 'guide' || current.mode === 'flow') play([note]);
+    if (current.mode === 'guide' || current.mode === 'flow' || current.mode === 'midi_mon') play([note]);
   }
 
   function createKeys() {
@@ -252,6 +332,7 @@
 
   function update(focus = true) {
     const next = readState();
+    metroAudio.sync(next.metro);
     if (next.mode !== 'flow' || current?.mode !== 'flow' || current?.song !== next.song) paint();
     current = next;
     const s = current, song = songs[s.song], g = song.steps[s.at];
@@ -262,26 +343,109 @@
     el('actions').replaceChildren();
     el('extra').replaceChildren();
     document.querySelector('.instrument').toggleAttribute('data-active',
-        ['guide','flow','paused','issue','report','finished'].includes(s.mode));
-    const remaining = s.mode==='guide' ? g.notes.filter((_,i) => !(s.matched & (1<<i))) : [];
-    if (focus && (s.mode==='lesson' || s.mode==='guide')) {
+        ['guide','browse','jump','metronome','pomo','heatmap','midi_mon','flow','paused','issue','report','finished'].includes(s.mode));
+    const remaining = s.mode==='guide' ? g.notes.filter((_,i) => !(s.matched & (1<<i))) :
+                      s.mode==='browse' ? g.notes : [];
+    if (focus && (s.mode==='lesson' || s.mode==='guide' || s.mode==='browse')) {
       if (s.mode==='guide') revealPitches(remaining, s.mistakes);
+      else if (s.mode==='browse') revealPitches(g.notes);
       else revealPitches(song.steps[0].notes);
     }
     for (const [n, b] of keys) {
       b.classList.toggle('target', remaining.includes(n));
       b.classList.toggle('mistake', s.mode === 'guide' && s.mistakes.includes(n));
-      b.disabled = !['guide','flow','lesson'].includes(s.mode);
+      b.disabled = !s.connected || !['guide','flow','lesson','midi_mon'].includes(s.mode);
     }
     if (s.mode === 'lesson') {
-      describe('练习方式', '今天怎么练？', s.error ||
-        '逐音时弹错，屏幕会并排显示应弹和实弹的音。连弹时按自己的速度弹，结束后再查错。');
-      action('逐音练习', () => tap(96), 'main');
-      action('连弹复盘', () => tap(163));
-      if (s.song === 1) {
+      describe(s.connected ? '练习方式' : '离线模式（未连琴）', '今天怎么练？', s.error ||
+        (s.connected ? '可连琴逐音或连弹，也可直接看谱或打开节拍器跟练。' :
+                       '未连接蓝牙乐器时，可直接看谱翻页，或打开节拍器跟练。'));
+      if (s.connected) {
+        action('逐音练习', () => tap(96), 'main');
+        action('连弹复盘', () => tap(163));
+        action('看谱', () => tap(35, 126));
+        action('节拍', () => tap(100, 126));
+        action('番茄钟', () => tap(165, 126));
+        action('MIDI 调试', () => tap(123, 18));
+      } else {
+        action('看谱', () => tap(35, 126), 'main');
+        action('节拍', () => tap(100, 126));
+        action('番茄钟', () => tap(165, 126));
+        action('MIDI 调试', () => tap(123, 18));
+        action('模拟连琴', () => tap(150, 175));
+      }
+      if (s.connected && s.song === 1) {
         action('演示错音对照 →', () => { tap(96); play([48,66]); }, 'link');
         action('演示三处差异 →', () => demo(true), 'link');
       }
+      action(s.connected ? '切换为未连琴视图' : '恢复已连琴视图', () => {
+        device.setConnected(s.connected ? 0 : 1);
+        update();
+      }, 'link');
+    } else if (s.mode === 'browse') {
+      const spell = n => pitchLabel(g, n);
+      const marks = s.octaves.filter(Boolean);
+      const metroHint = s.metro.running ? ' · 节拍器 ' + s.metro.bpm + ' BPM' : '';
+      describe('看谱　' + (s.index + 1) + ' / ' + s.total + metroHint,
+        g.notes.map(spell).join('  '),
+        whereText(g) + '。点左右箭头翻组，点顶部小节号跳小节，点右上角开节拍器。');
+      action('下一组', () => tap(176, 181), 'main');
+      action('上一组', () => tap(23, 181));
+      action('跳小节', () => { if (s.plain) tap(100, 100); tap(98, 15); });
+      action(s.metro.running ? '节拍器 (' + s.metro.bpm + ')' : '节拍器', () => {
+        if (s.plain) tap(100, 100);
+        tap(172, 15);
+      });
+      action(s.plain ? '恢复提示' : '只看谱表', () => tap(100, s.plain ? 100 : 181), 'link');
+      if (!s.plain && (marks.length || s.unfolded)) {
+        action(s.unfolded ? '恢复八度线' : '展开八度线', () => tap(102, 97), 'link');
+      }
+    } else if (s.mode === 'jump') {
+      describe('跳到小节　' + (s.jump.pos + 1) + ' / ' + s.jump.count,
+        barName(s.jump.measure),
+        '第 ' + (s.jump.group + 1) + ' 组起音。选好小节后点「跳转」。');
+      action('跳转', () => tap(145, 175), 'main');
+      action('−1 节', () => tap(75, 122));
+      action('+1 节', () => tap(125, 122));
+      action('取消', () => tap(45, 175), 'link');
+    } else if (s.mode === 'metronome') {
+      const meterLabel = s.metro.beats <= 1 ? '无重音' : s.metro.beats + '/' + s.metro.unit + ' 拍';
+      describe('节拍器 · ' + meterLabel,
+        s.metro.bpm + ' BPM',
+        s.metro.running ? '打拍中。返回看谱页时节拍器会继续运行。' :
+                          '点「开始」试听节拍器，可调节速度与拍号。');
+      action(s.metro.running ? '停止' : '开始', () => tap(140, 175), 'main');
+      action('−5 BPM', () => tap(25, 122));
+      action('+5 BPM', () => tap(175, 122));
+      action('切换拍号', () => tap(160, 16));
+      action('返回', () => tap(40, 175), 'link');
+    } else if (s.mode === 'pomo') {
+      const mm = String(Math.floor(s.pomo.rem / 60)).padStart(2, '0');
+      const ss = String(s.pomo.rem % 60).padStart(2, '0');
+      const tag = s.pomo.phase === 0 ? '练琴番茄钟' : s.pomo.phase === 2 ? '休息计时' : '专注计时中';
+      describe(tag, mm + ':' + ss, '今日已练 ' + s.log.todayMin + ' 分钟，连续 ' + s.log.streak + ' 天。专注期间返回看谱或练琴仍会在后台计时。');
+      action(s.pomo.phase === 0 ? '开始专注' : s.pomo.running ? '暂停' : '继续', () => tap(140, 175), 'main');
+      action('查看打卡热力图', () => tap(160, 16));
+      if (s.pomo.phase === 0) {
+        action('−5 分', () => tap(50, 122));
+        action('+5 分', () => tap(150, 122));
+      } else {
+        action(s.pomo.phase === 2 ? '跳过休息' : '结束并结算', () => tap(100, 122));
+      }
+      action('返回', () => tap(40, 175), 'link');
+    } else if (s.mode === 'heatmap') {
+      describe('GitHub 风格打卡表', '今日 ' + s.log.todayMin + ' 分 · 连 ' + s.log.streak + ' 天',
+        '1-bit 墨水屏用 5 级点阵灰度表示每日练琴时长（近 12 周）。手机连传谱热点时可看彩色绿色热力图。');
+      action('返回番茄钟', () => tap(25, 16), 'main');
+      action('填入示例打卡', () => { device.seedDemoLog(); update(); });
+      action('+15 分钟', () => { device.addMinutes(15); update(); }, 'link');
+    } else if (s.mode === 'midi_mon') {
+      const m = s.mon || {packets:0, errors:0, paused:0, count:0};
+      describe('MIDI 原始数据调试', m.paused ? '已暂停 · 共 ' + m.packets + ' 条' : '共收到 ' + m.packets + ' 条',
+        '点击下方琴键模拟发送 BLE MIDI 原始字节包，屏幕上实时显示 Hex 字节、包长与解析结果。');
+      action(m.paused ? '继续接收' : '暂停', () => tap(100, 175), 'main');
+      action('清空重来', () => tap(165, 175));
+      action('返回', () => tap(33, 175), 'link');
     } else if (s.mode === 'catalog') {
       describe('本地曲库', '轻点曲名选曲', '墨水屏每页显示两首。点「传谱」从本机导入曲谱，导入内容仅在本页有效。');
       action('下一页', () => tap(170), 'main');
@@ -383,6 +547,11 @@
   };
   document.addEventListener('keydown', e => {
     if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.nodeName === 'SELECT') return;
+    if (current?.mode === 'browse' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+      e.preventDefault();
+      tap(e.key === 'ArrowRight' ? 176 : 23, current.plain ? 100 : 181);
+      return;
+    }
     const n = 'awsedftgyhujk'.indexOf(e.key.toLowerCase());
     if (n >= 0 && e.key.length===1) keyboardInput((base===21 ? 36 : base+24)+n);
   });
@@ -390,6 +559,15 @@
     if (current) update();
   });
   assets.songs.forEach((song,i) => install(i,bytes(song)));
+  const today = new Date();
+  device.setDay(today.getFullYear(), today.getMonth() + 1, today.getDate());
+  setInterval(() => {
+    if (!current?.pomo?.running) return;
+    const ev = device.tick(Math.round(performance.now()));
+    if (ev & 4) playChime(true);
+    else if (ev & 8) playChime(false);
+    if (ev || current.mode === 'pomo') update(false);
+  }, 1000);
   createKeys();
   choose(songs.length === 4 ? 3 : 1);
 })().catch(error => {

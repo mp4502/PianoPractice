@@ -1,17 +1,24 @@
 /* Only the local page can request MIDI, in response to an explicit button press. */
 (function(root){
-  root.attachKeyboard = function(ui, record, fail, clear) {
+  root.attachKeyboard = function(ui, record, fail, clear, onRaw, onPortChange) {
     let midi=null, port=null;
     const label=ui.midiLabel||ui.midi;
+    const notifyPort=name=>{ if(onPortChange) onPortChange(name||''); };
     const release=()=>{
       if(port){port.onmidimessage=null;port.close().catch(()=>{});port=null;}
+      notifyPort('');
     };
     const select=()=>{
       release();clear();
       port=midi.inputs.get(ui.inputPort.value);
-      if(port)port.onmidimessage=({data,timeStamp})=>{
-        if((data[0]&240)===144 && data[2]>0) record(data[1],timeStamp);
-      };
+      if(port){
+        const portName=port.name||'MIDI 钢琴';
+        notifyPort(portName);
+        port.onmidimessage=({data,timeStamp})=>{
+          if(onRaw) onRaw(data,timeStamp,portName);
+          if((data[0]&240)===144 && data[2]>0) record(data[1],timeStamp);
+        };
+      }
     };
     function update(){
       const inputs=Array.from(midi.inputs.values());

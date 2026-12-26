@@ -230,12 +230,56 @@ static unsigned buttons(const panel_view_t *v)
     return 1 + (v->all || v->visible < v->total) + (page_count(v) > 1);
 }
 
+static void pill(int x, int y, int w, int h, const char *name, bool small, bool primary)
+{
+    rounded(x, y, w, h, 6, true);
+    if (!primary) {
+        rounded(x + 2, y + 2, w - 4, h - 4, 4, false);
+    }
+    label(x + 2, y + h / 2, w - 4, name, small, true, !primary);
+}
+
+static void metro_icon(int x, int y)
+{
+    // Simple trapezoid + pendulum beat icon (18 x 22 px).
+    stroke(x + 9, y, x + 2, y + 21, true);
+    stroke(x + 9, y, x + 16, y + 21, true);
+    box(x + 2, y + 20, 15, 2, true);
+    stroke(x + 9, y + 17, x + 15, y + 4, true);
+    box(x + 13, y + 5, 4, 4, true);
+}
+
+static void beat_circle(int cx, int cy, bool filled)
+{
+    for (int dy = -4; dy <= 4; ++dy) {
+        for (int dx = -4; dx <= 4; ++dx) {
+            int d = dx * dx + dy * dy;
+            if (d <= 16 && (filled || d >= 8)) {
+                dot(cx + dx, cy + dy, true);
+            }
+        }
+    }
+}
+
 static void device_list(const panel_view_t *v)
 {
     unsigned pages = page_count(v);
     char counter[32];
-    snprintf(counter, sizeof(counter), "%s %u/%u", v->all ? "全部" : "选琴", v->page + 1, pages);
-    header(pages > 1 ? counter : (v->all ? "全部设备" : "选择乐器"), "曲库");
+    if (pages > 1) {
+        snprintf(counter, sizeof(counter), "%s%u/%u", v->all ? "全" : "琴", v->page + 1, pages);
+    } else {
+        snprintf(counter, sizeof(counter), "%s", v->all ? "全部" : "选琴");
+    }
+    stroke(13, 6, 13, 28, true);
+    stroke(13, 6, 20, 12, true);
+    stroke(20, 12, 6, 22, true);
+    stroke(6, 12, 20, 22, true);
+    stroke(20, 22, 13, 28, true);
+    label(26, 18, 44, counter, pages > 1, false, true);
+    pill(72, 6, 39, 24, "番茄", true, v->pomo.running);
+    pill(114, 6, 39, 24, "节拍", true, v->metro.running);
+    pill(156, 6, 41, 24, "曲库", true, true);
+    box(0, TOP - 2, 200, 2, true);
     if (!v->visible) {
         keyboard(53);
         title(108, "未找到乐器");
@@ -385,7 +429,7 @@ static void lesson_screen(const panel_view_t *v)
     card_icon(6, 6);
     const char *heading = v->drill ? "小节重练" :
                           v->kind == VIEW_LESSON && !v->paused ? "练习方式" : "逐音练习";
-    label(32, 18, 100, heading, false, false, true);
+    label(30, 18, 72, heading, false, false, true);
     box(0, TOP-2, 200, 2, true);
     if (v->kind == VIEW_LESSON_ERROR) {
         title(79, "未能打开曲谱");
@@ -419,22 +463,13 @@ static void lesson_screen(const panel_view_t *v)
     }
 
     const card_score_t *song = &v->scores[0];
-    rounded(135, 6, 62, 24, 6, true);
-    label(135, 18, 62, v->paused ? "已暂停" : v->connected ? "已连接" : "未连接",
-          true, true, false);
-    title(65, song->title);
     if (v->paused) {
+        rounded(135, 6, 62, 24, 6, true);
+        label(135, 18, 62, "已暂停", true, true, false);
+        title(65, song->title);
         snprintf(detail, sizeof(detail), "%s   %u / %u 组", measure_name(bar,g->target.measure),
                  (unsigned)g->index+1, (unsigned)g->total);
-    } else {
-        score_info(detail, song);
-    }
-    note(96, detail);
-    if (!v->connected) {
-        note(127, "先连接蓝牙乐器");
-        button(0, 95, "曲库", false);
-        button(95, 105, "选琴", true);
-    } else if (v->paused) {
+        note(96, detail);
         if (v->reason) note(127, v->reason);
         else {
             snprintf(detail, sizeof(detail), "已弹错 %u 次", (unsigned)g->errors);
@@ -443,8 +478,24 @@ static void lesson_screen(const panel_view_t *v)
         button(0, 66, v->drill ? "复盘" : "曲库", false);
         button(66, 66, "重来", false);
         button(132, 68, "继续", true);
+        return;
+    }
+    pill(104, 6, 38, 24, "调试", true, false);
+    rounded(145, 6, 52, 24, 6, true);
+    label(145, 18, 52, v->connected ? "已连接" : "未连接", true, true, false);
+    score_info(detail, song);
+    int pill_y = v->reason ? 112 : 109;
+    int pill_h = v->reason ? 32 : 34;
+    title(v->reason ? 51 : 57, song->title);
+    note(v->reason ? 73 : 83, detail);
+    if (v->reason) note(94, v->reason);
+    pill(4, pill_y, 62, pill_h, "看谱", false, !v->connected);
+    pill(69, pill_y, 62, pill_h, v->metro.running ? "节拍中" : "节拍", v->metro.running, v->metro.running);
+    pill(134, pill_y, 62, pill_h, v->pomo.running ? "计时中" : "番茄", v->pomo.running, v->pomo.running);
+    if (!v->connected) {
+        button(0, 95, "曲库", false);
+        button(95, 105, "选琴", true);
     } else {
-        note(127, v->reason ? v->reason : "逐音等弹对 · 连弹后复盘");
         button(0, 66, "曲库", false);
         button(66, 66, "逐音", true);
         button(132, 68, "连弹", false);
@@ -673,6 +724,330 @@ static void guide_screen(const panel_view_t *v)
     }
 }
 
+static void browse_screen(const panel_view_t *v)
+{
+    const browse_view_t *b = &v->browse;
+    bool plain = v->kind == VIEW_BROWSE_PLAIN;
+    staff_target(frame, &b->target, 0, plain);
+    if (plain) return;
+
+    stroke(12, 8, 5, 15, true);
+    stroke(5, 15, 12, 22, true);
+    label(17, 15, 32, "返回", true, false, true);
+
+    char bar[24], status[32], beat[16], notes[64];
+    if (!b->target.measure) strcpy(bar, "弱起");
+    else if (b->target.measure > 99) snprintf(bar, sizeof(bar), "第%u节", (unsigned)b->target.measure);
+    else snprintf(bar, sizeof(bar), "第 %u 节", (unsigned)b->target.measure);
+    pill(52, 3, 92, 24, bar, true, false);
+
+    if (v->metro.running) snprintf(status, sizeof(status), "%u拍", (unsigned)v->metro.bpm);
+    else strcpy(status, "节拍");
+    pill(148, 3, 48, 24, status, true, v->metro.running);
+
+    if (b->total) {
+        box(5, 29, 190, 1, true);
+        box(5, 28, (int)(190ULL * (b->index + 1) / b->total), 3, true);
+    }
+
+    bool has_prev = b->index > 0;
+    bool has_next = b->index + 1 < b->total;
+    rounded(4, 165, 38, 33, 6, true);
+    rounded(6, 167, 34, 29, 4, false);
+    if (has_prev) {
+        stroke(27, 174, 18, 181, true);
+        stroke(18, 181, 27, 188, true);
+    } else {
+        box(21, 180, 4, 3, true);
+    }
+
+    rounded(158, 165, 38, 33, 6, true);
+    if (!has_next) rounded(160, 167, 34, 29, 4, false);
+    if (has_next) {
+        stroke(173, 174, 182, 181, false);
+        stroke(182, 181, 173, 188, false);
+    } else {
+        box(175, 180, 4, 3, true);
+    }
+
+    rounded(46, 165, 108, 33, 6, true);
+    if (b->target.grace) {
+        snprintf(status, sizeof(status), "倚音 %u/%u", (unsigned)b->index + 1, (unsigned)b->total);
+    } else if (b->target.actual) {
+        snprintf(status, sizeof(status), "%u连 %u/%u", (unsigned)b->target.actual,
+                 (unsigned)b->index + 1, (unsigned)b->total);
+    } else if (b->target.value && b->target.dots >= 2) {
+        const char *dots = b->target.dots == 2 ? "双" : b->target.dots == 3 ? "三" : "四";
+        snprintf(status, sizeof(status), "%s附点 %u/%u", dots,
+                 (unsigned)b->index + 1, (unsigned)b->total);
+    } else if (b->target.value) {
+        snprintf(status, sizeof(status), "1/%u %u/%u", (unsigned)b->target.value,
+                 (unsigned)b->index + 1, (unsigned)b->total);
+    } else {
+        beat_text(beat, b->target.beat);
+        snprintf(status, sizeof(status), "%u/%u %s拍", (unsigned)b->index + 1,
+                 (unsigned)b->total, beat);
+    }
+    pitch_line(notes, &b->target, 0, 100);
+    label(48, 174, 104, status, true, true, false);
+    label(48, 190, 104, notes, true, true, false);
+}
+
+static void step_row(int y, int h)
+{
+    static const char *const labels[] = {"-5", "-1", "+1", "+5"};
+    for (int i = 0; i < 4; ++i) {
+        pill(i * 50 + 3, y, 44, h, labels[i], false, false);
+    }
+}
+
+static void jump_screen(const panel_view_t *v)
+{
+    char bar[24], info[48];
+    card_icon(6, 6);
+    label(32, 18, 92, "跳到小节", false, false, true);
+    snprintf(info, sizeof(info), "%u/%u", (unsigned)v->jump.pos + 1, (unsigned)v->jump.count);
+    label(126, 18, 68, info, true, true, true);
+    box(0, TOP - 2, 200, 2, true);
+
+    title(58, measure_name(bar, v->jump.measure));
+    snprintf(info, sizeof(info), "第 %u / %u 组", (unsigned)v->jump.group + 1,
+             (unsigned)v->scores[0].groups);
+    note(83, info);
+    step_row(104, 38);
+    button(0, 90, "取消", false);
+    button(90, 110, "跳转", true);
+}
+
+static void metronome_screen(const panel_view_t *v)
+{
+    char info[48], meter[24];
+    metro_icon(7, 6);
+    label(30, 18, 94, "节拍器", false, false, true);
+    if (v->metro.beats <= 1) strcpy(meter, "无重音");
+    else snprintf(meter, sizeof(meter), "%u/%u 拍", (unsigned)v->metro.beats, (unsigned)v->metro.unit);
+    pill(128, 5, 68, 25, meter, true, false);
+    box(0, TOP - 2, 200, 2, true);
+
+    snprintf(info, sizeof(info), "%u BPM", (unsigned)v->metro.bpm);
+    title(52, info);
+    unsigned dots = v->metro.beats > 8 ? 8 : v->metro.beats;
+    if (dots > 1) {
+        int span = (int)(dots - 1) * 18;
+        int start = 100 - span / 2;
+        for (unsigned i = 0; i < dots; ++i) {
+            beat_circle(start + (int)i * 18, 72, i == 0 && v->metro.accent);
+        }
+    } else {
+        beat_circle(100, 72, false);
+    }
+    if (v->metro_has_song) {
+        snprintf(info, sizeof(info), "%s · 原速 %u",
+                 v->metro.running ? "打拍中" : "已停止", (unsigned)v->scores[0].bpm);
+    } else {
+        snprintf(info, sizeof(info), "%s · 点拍号切换", v->metro.running ? "打拍中" : "已停止");
+    }
+    note(90, info);
+    step_row(105, 37);
+    button(0, 82, "返回", false);
+    button(82, 118, v->metro.running ? "停止" : "开始", true);
+}
+
+static void pomo_icon(int x, int y)
+{
+    // Simple timer/tomato silhouette (18 x 22 px).
+    box(x + 7, y + 1, 4, 3, true);
+    box(x + 4, y + 4, 10, 2, true);
+    rounded(x + 2, y + 6, 14, 15, 6, true);
+    rounded(x + 4, y + 8, 10, 11, 4, false);
+    box(x + 8, y + 9, 2, 5, true);
+    box(x + 8, y + 13, 4, 2, true);
+}
+
+static void big_digit(int x, int y, unsigned d)
+{
+    // 7-segment bold block digit: 18 x 28 px, 3 px stroke.
+    static const uint8_t segs[10] = {
+        0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f
+    };
+    uint8_t s = segs[d % 10u];
+    if (s & 0x01) box(x + 2, y, 14, 3, true);        // top
+    if (s & 0x02) box(x + 15, y + 2, 3, 11, true);   // upper-right
+    if (s & 0x04) box(x + 15, y + 15, 3, 11, true);  // lower-right
+    if (s & 0x08) box(x + 2, y + 25, 14, 3, true);   // bottom
+    if (s & 0x10) box(x, y + 15, 3, 11, true);       // lower-left
+    if (s & 0x20) box(x, y + 2, 3, 11, true);        // upper-left
+    if (s & 0x40) box(x + 2, y + 12, 14, 3, true);   // middle
+}
+
+static void big_clock(int y, unsigned mm, unsigned ss)
+{
+    int x = 47;
+    big_digit(x, y, (mm / 10u) % 10u);
+    big_digit(x + 23, y, mm % 10u);
+    box(x + 48, y + 7, 4, 4, true);
+    box(x + 48, y + 17, 4, 4, true);
+    big_digit(x + 58, y, (ss / 10u) % 10u);
+    big_digit(x + 81, y, ss % 10u);
+}
+
+static void heat_cell(int x, int y, int size, uint8_t level)
+{
+    // 5-level GitHub-style intensity shading for 1-bit e-paper.
+    for (int j = 0; j < size; ++j) {
+        for (int i = 0; i < size; ++i) {
+            bool corner = (i == 0 || i == size - 1) && (j == 0 || j == size - 1);
+            if (corner) continue;
+            bool edge = i == 0 || i == size - 1 || j == 0 || j == size - 1;
+            bool black = false;
+            if (level == 0) {
+                black = edge && (((i + j) & 1) == 0);
+            } else if (level == 1) {
+                black = edge || ((i % 3 == 1) && (j % 3 == 1));
+            } else if (level == 2) {
+                black = edge || (((i + j) & 1) == 0);
+            } else if (level == 3) {
+                black = edge || !((i % 3 == 1) && (j % 3 == 1));
+            } else {
+                black = true;
+            }
+            if (black) dot(x + i, y + j, true);
+        }
+    }
+}
+
+static void pomo_screen(const panel_view_t *v)
+{
+    const pomo_view_t *p = &v->pomo;
+    char info[48];
+    pomo_icon(7, 6);
+    label(30, 18, 92, "番茄钟", false, false, true);
+    pill(128, 5, 68, 25, "打卡表", true, false);
+    box(0, TOP - 2, 200, 2, true);
+
+    unsigned mm = (unsigned)(p->remaining_sec / 60u);
+    unsigned ss = (unsigned)(p->remaining_sec % 60u);
+    big_clock(44, mm, ss);
+
+    const char *state = p->phase == POMO_IDLE ? "准备专注" :
+                        p->phase == POMO_BREAK ? (p->running ? "休息中" : "休息暂停") :
+                        (p->running ? "专注中" : "已暂停");
+    snprintf(info, sizeof(info), "%s · 今日 %u 分", state, (unsigned)v->heatmap.today_minutes);
+    note(88, info);
+
+    if (p->phase == POMO_IDLE) {
+        pill(6, 105, 90, 36, "-5 分", false, false);
+        pill(104, 105, 90, 36, "+5 分", false, false);
+    } else if (p->phase == POMO_FOCUS) {
+        pill(6, 105, 188, 36, "结束并结算", false, false);
+    } else {
+        pill(6, 105, 188, 36, "跳过休息", false, false);
+    }
+
+    button(0, 82, "返回", false);
+    const char *cta = p->phase == POMO_IDLE ? "开始" : p->running ? "暂停" : "继续";
+    button(82, 118, cta, true);
+}
+
+static void heatmap_screen(const panel_view_t *v)
+{
+    const heatmap_view_t *h = &v->heatmap;
+    char info[48];
+    stroke(12, 8, 5, 15, true);
+    stroke(5, 15, 12, 22, true);
+    label(17, 15, 34, "返回", true, false, true);
+    label(52, 18, 86, "练琴记录", false, true, true);
+    snprintf(info, sizeof(info), "连%u天", (unsigned)h->streak);
+    pill(142, 5, 54, 24, info, true, h->streak > 0);
+    box(0, TOP - 2, 200, 2, true);
+
+    // 7 rows (Sun..Sat) x 12 weeks (84 days), exact GitHub layout.
+    const int gx = 36, gy = 40, cell = 11, pitch = 13;
+    label(8, gy + 1 * pitch + 5, 22, "一", true, true, true);
+    label(8, gy + 3 * pitch + 5, 22, "三", true, true, true);
+    label(8, gy + 5 * pitch + 5, 22, "五", true, true, true);
+
+    unsigned today_wday = practice_log_weekday(h->today_day);
+    for (unsigned col = 0; col < HEATMAP_WEEKS; ++col) {
+        for (unsigned row = 0; row < 7; ++row) {
+            if (col == HEATMAP_WEEKS - 1 && row > today_wday) continue;
+            uint32_t days_ago = (HEATMAP_WEEKS - 1u - col) * 7u + today_wday - row;
+            uint8_t lvl = days_ago < HEATMAP_DAYS ? h->levels[days_ago] : 0;
+            heat_cell(gx + (int)col * pitch, gy + (int)row * pitch, cell, lvl);
+        }
+    }
+
+    // Legend: 少 [0][1][2][3][4] 多
+    label(40, 141, 18, "少", true, true, true);
+    for (uint8_t lvl = 0; lvl < 5; ++lvl) {
+        heat_cell(64 + (int)lvl * 14, 136, 9, lvl);
+    }
+    label(138, 141, 18, "多", true, true, true);
+
+    if (h->total_minutes >= 600) {
+        snprintf(info, sizeof(info), "今日 %u 分 · 累计 %u.%u 时",
+                 (unsigned)h->today_minutes, (unsigned)(h->total_minutes / 60u),
+                 (unsigned)((h->total_minutes % 60u) / 6u));
+    } else {
+        snprintf(info, sizeof(info), "今日 %u 分 · 累计 %u 分",
+                 (unsigned)h->today_minutes, (unsigned)h->total_minutes);
+    }
+    note(163, info);
+
+    if (h->time_synced) {
+        int y = 0, m = 0, d = 0;
+        practice_log_day_to_date(h->today_day, &y, &m, &d);
+        snprintf(info, sizeof(info), "%04d-%02d-%02d · 今日 %u 番茄",
+                 y, m, d, (unsigned)h->pomodoros_today);
+    } else {
+        snprintf(info, sizeof(info), "未校时 · 连传谱页自动同步");
+    }
+    note(184, info);
+}
+
+static void midi_mon_screen(const panel_view_t *v)
+{
+    const midi_mon_view_t *m = &v->mon;
+    char badge[20];
+    label(6, 18, 120, "MIDI 调试", false, false, true);
+    if (m->paused) {
+        pill(132, 5, 64, 24, "已暂停", true, true);
+    } else if (!v->connected) {
+        pill(132, 5, 64, 24, "未连接", true, false);
+    } else {
+        snprintf(badge, sizeof(badge), "#%u", (unsigned)m->packets);
+        pill(132, 5, 64, 24, badge, true, m->packets > 0);
+    }
+    box(0, TOP - 2, 200, 2, true);
+
+    if (!m->count) {
+        title(76, v->connected ? "请按琴键" : "未连接乐器");
+        note(106, v->connected ? "实时显示原始 MIDI" : "连接后显示原始 MIDI");
+        note(128, "Hex + ch / note / vel");
+    } else {
+        for (unsigned i = 0; i < (unsigned)m->count && i < (unsigned)MIDI_MON_ROWS; ++i) {
+            const midi_mon_entry_t *e = &m->rows[i];
+            int y = TOP + (int)i * 38;
+            if (i) {
+                box(6, y, 188, 1, true);
+            } else {
+                box(2, y + 4, 3, 30, true);
+            }
+            char hex[40], meta[16], summary[64];
+            midi_mon_format_hex(hex, sizeof(hex), e, 7);
+            snprintf(meta, sizeof(meta), "%uB", (unsigned)e->raw_len);
+            midi_mon_format_summary(summary, sizeof(summary), e);
+            label(8, y + 12, 152, hex, true, false, true);
+            label(162, y + 12, 34, meta, true, true, true);
+            label(8, y + 28, 188, summary, true, false, true);
+        }
+    }
+
+    button(0, 66, "返回", false);
+    button(66, 68, m->paused ? "继续" : "暂停", !m->paused);
+    button(134, 66, "重来", false);
+}
+
 static void live_screen(const panel_view_t *v)
 {
     bool plain = v->kind == VIEW_PLAIN;
@@ -745,6 +1120,25 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
     case VIEW_GUIDE_PLAIN:
         guide_screen(v);
         break;
+    case VIEW_BROWSE:
+    case VIEW_BROWSE_PLAIN:
+        browse_screen(v);
+        break;
+    case VIEW_JUMP:
+        jump_screen(v);
+        break;
+    case VIEW_METRONOME:
+        metronome_screen(v);
+        break;
+    case VIEW_POMO:
+        pomo_screen(v);
+        break;
+    case VIEW_HEATMAP:
+        heatmap_screen(v);
+        break;
+    case VIEW_MIDI_MON:
+        midi_mon_screen(v);
+        break;
     case VIEW_OPENING:
     case VIEW_CATALOG:
     case VIEW_READING:
@@ -773,7 +1167,16 @@ void panel_render(const panel_view_t *v, uint8_t pixels[PANEL_BYTES])
         live_screen(v);
         break;
     case VIEW_READY:
-        header("蓝牙 MIDI", "已连接");
+        stroke(13, 6, 13, 28, true);
+        stroke(13, 6, 20, 12, true);
+        stroke(20, 12, 6, 22, true);
+        stroke(6, 12, 20, 22, true);
+        stroke(20, 22, 13, 28, true);
+        pill(26, 6, 48, 24, "调试", true, false);
+        pill(78, 6, 48, 24, "番茄", true, v->pomo.running);
+        rounded(132, 6, 62, 24, 6, true);
+        label(132, 18, 62, "已连接", true, true, false);
+        box(0, TOP - 2, 200, 2, true);
         keyboard(50);
         title(103, name_of(d));
         note(132, v->auto_open ? "弹琴自动显示音符" : "轻触下方继续练习");
@@ -820,6 +1223,62 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         if (issue_count(v) == 1) return x < 95 ? ACT_BACK : action;
         return x < 60 ? ACT_PREV : x < 140 ? action : ACT_NEXT;
     }
+    if (v->kind == VIEW_BROWSE_PLAIN) {
+        if (x < 55) return ACT_PREV;
+        if (x >= 145) return ACT_NEXT;
+        return ACT_PLAIN;
+    }
+    if (v->kind == VIEW_BROWSE) {
+        if (y < TOP) {
+            if (x < 50) return ACT_BACK;
+            return x < 146 ? ACT_JUMP : ACT_METRONOME;
+        }
+        if (y >= 163) {
+            if (x < 44) return ACT_PREV;
+            if (x >= 156) return ACT_NEXT;
+            return ACT_PLAIN;
+        }
+        if (y >= 39 && y < 163) {
+            if (v->browse.unfolded) return ACT_OCTAVES;
+            staff_layout_t s = staff_target_layout(&v->browse.target, false);
+            if (s.upper_mark.octaves || s.lower_mark.octaves) return ACT_OCTAVES;
+        }
+        return ACT_NONE;
+    }
+    if (v->kind == VIEW_JUMP) {
+        if (y >= FOOT) return x < 90 ? ACT_BACK : ACT_CONFIRM;
+        if (y >= 100) {
+            return x < 50 ? ACT_STEP_M5 : x < 100 ? ACT_STEP_M1 :
+                   x < 150 ? ACT_STEP_P1 : ACT_STEP_P5;
+        }
+        return ACT_NONE;
+    }
+    if (v->kind == VIEW_METRONOME) {
+        if (y < TOP) return x >= 126 ? ACT_METRO_METER : ACT_NONE;
+        if (y >= FOOT) return x < 82 ? ACT_BACK : ACT_METRO_TOGGLE;
+        if (y >= 100) {
+            return x < 50 ? ACT_STEP_M5 : x < 100 ? ACT_STEP_M1 :
+                   x < 150 ? ACT_STEP_P1 : ACT_STEP_P5;
+        }
+        return ACT_NONE;
+    }
+    if (v->kind == VIEW_POMO) {
+        if (y < TOP) return x >= 126 ? ACT_HEATMAP : ACT_NONE;
+        if (y >= FOOT) return x < 82 ? ACT_BACK : ACT_POMO_TOGGLE;
+        if (y >= 100) {
+            if (v->pomo.phase == POMO_IDLE) return x < 100 ? ACT_STEP_M5 : ACT_STEP_P5;
+            return ACT_POMO_STOP;
+        }
+        return ACT_NONE;
+    }
+    if (v->kind == VIEW_HEATMAP) {
+        if (y < TOP && x < 64) return ACT_BACK;
+        return ACT_NONE;
+    }
+    if (v->kind == VIEW_MIDI_MON) {
+        if (y < FOOT) return ACT_NONE;
+        return x < 66 ? ACT_BACK : x < 134 ? ACT_MON_PAUSE : ACT_MON_CLEAR;
+    }
     if (v->kind == VIEW_PLAIN || v->kind == VIEW_GUIDE_PLAIN) return ACT_PLAIN;
     if (v->kind == VIEW_GUIDE && y >= 39 && y < 164) {
         if (v->guide.unfolded) return ACT_OCTAVES;
@@ -832,6 +1291,12 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         return x >= 138 ? ACT_PLAIN : ACT_NONE;
     }
     if (v->kind == VIEW_LESSON || v->kind == VIEW_FINISHED || v->kind == VIEW_LESSON_ERROR) {
+        if (v->kind == VIEW_LESSON && !v->paused && y < TOP && x >= 102 && x < 144) {
+            return ACT_MIDI_MON;
+        }
+        if (v->kind == VIEW_LESSON && !v->paused && y >= 106 && y < FOOT) {
+            return x < 68 ? ACT_BROWSE : x < 133 ? ACT_METRONOME : ACT_POMO;
+        }
         if (y < FOOT) return ACT_NONE;
         if (v->kind == VIEW_LESSON_ERROR) return x < 100 ? ACT_BACK : ACT_CATALOG;
         if (v->kind == VIEW_FINISHED) {
@@ -855,7 +1320,16 @@ int panel_tap(const panel_view_t *v, unsigned x, unsigned y)
         if (x < w) return ACT_BACK;
         return x < 2*w ? ACT_CATALOG : ACT_NEXT;
     }
-    if (v->kind == VIEW_LIST && y < TOP && x >= 132) return ACT_CATALOG;
+    if (v->kind == VIEW_LIST && y < TOP) {
+        if (x >= 155) return ACT_CATALOG;
+        if (x >= 113) return ACT_METRONOME;
+        return x >= 70 ? ACT_POMO : ACT_NONE;
+    }
+    if (v->kind == VIEW_READY && y < TOP) {
+        if (x >= 24 && x < 76) return ACT_MIDI_MON;
+        if (x >= 76 && x < 130) return ACT_POMO;
+        return ACT_NONE;
+    }
     if (y < TOP) {
         return ACT_NONE;
     }

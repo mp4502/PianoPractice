@@ -76,6 +76,72 @@
     }
   }
 
+  function levelOf(m) {
+    return m <= 0 ? 0 : m < 15 ? 1 : m < 30 ? 2 : m < 60 ? 3 : 4;
+  }
+
+  function renderStats(stats) {
+    const card = el('statsCard');
+    if (!card || !stats || !Array.isArray(stats.days)) return;
+    card.hidden = false;
+    el('mToday').textContent = stats.todayMin + ' 分';
+    el('mStreak').textContent = stats.streak + ' 天';
+    el('mTotal').textContent = stats.totalMin >= 600
+      ? (stats.totalMin / 60).toFixed(1) + ' 时' : stats.totalMin + ' 分';
+    el('syncNote').textContent = stats.synced
+      ? stats.today + ' · 今日 ' + stats.pomodoros + ' 番茄' : '设备时钟未同步';
+    const [y, mo, d] = stats.today.split('-').map(Number);
+    const todayDate = new Date(y, mo - 1, d);
+    const todayWday = todayDate.getDay();
+    const weeks = 16;
+    const grid = el('hmGrid');
+    grid.replaceChildren();
+    for (let col = 0; col < weeks; col++) {
+      for (let row = 0; row < 7; row++) {
+        const cell = document.createElement('button');
+        cell.type = 'button';
+        cell.className = 'hm-cell';
+        if (col === weeks - 1 && row > todayWday) {
+          cell.classList.add('empty');
+          grid.append(cell);
+          continue;
+        }
+        const ago = (weeks - 1 - col) * 7 + todayWday - row;
+        const mins = stats.days[ago] || 0;
+        const dt = new Date(todayDate);
+        dt.setDate(todayDate.getDate() - ago);
+        const label = dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0') +
+          '-' + String(dt.getDate()).padStart(2, '0') + ' · ' + mins + ' 分钟';
+        cell.dataset.l = String(levelOf(mins));
+        cell.title = label;
+        cell.setAttribute('aria-label', label);
+        cell.onclick = () => { el('hmTip').textContent = label; };
+        grid.append(cell);
+      }
+    }
+  }
+
+  async function syncTimeAndStats() {
+    if (!catalog?.token) return;
+    const now = new Date();
+    try {
+      const res = await request('/api/time', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Piano-Session': catalog.token},
+        body: JSON.stringify({
+          year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(),
+          hour: now.getHours(), min: now.getMinutes(), sec: now.getSeconds()
+        })
+      }, 6000);
+      if (res.ok) renderStats(res.data);
+    } catch {
+      try {
+        const res = await request('/api/stats', {cache: 'no-store'}, 6000);
+        if (res.ok) renderStats(res.data);
+      } catch {}
+    }
+  }
+
   async function reload() {
     if (busy) return;
     busy = true;
@@ -90,6 +156,7 @@
       message('请连接墨水屏上的热点，再点「刷新曲库」。', true);
     }
     renderLibrary();
+    if (catalog) await syncTimeAndStats();
     busy = false;
     validate();
   }

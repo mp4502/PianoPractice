@@ -12,12 +12,13 @@
 #include "freertos/task.h"
 
 enum {
-    HOLD = 17, POWER_KEY = 18, AUDIO_OFF = 42, EPD_POWER_N = 6,
+    HOLD = 17, POWER_KEY = 18, AUDIO_OFF = 42, PA_CTRL = 46, EPD_POWER_N = 6,
     EPD_RST = 9, EPD_DC = 10, EPD_CS = 11, EPD_BUSY = 8, SCLK = 12, MOSI = 13,
     TOUCH_RESET = 7, SDA = 47, SCL = 48, FT6336 = 0x38,
 };
 
 static spi_device_handle_t display;
+static i2c_master_bus_handle_t i2c_bus;
 static i2c_master_dev_handle_t touch;
 static unsigned refreshes;
 
@@ -36,8 +37,8 @@ esp_err_t board_power_on(void)
     TRY(gpio_set_level(HOLD, 1));
     TRY(gpio_set_direction(HOLD, GPIO_MODE_OUTPUT));
     const gpio_config_t out = {
-        .pin_bit_mask = PIN(AUDIO_OFF) | PIN(EPD_POWER_N) | PIN(TOUCH_RESET)
-                        | PIN(EPD_DC) | PIN(EPD_RST),
+        .pin_bit_mask = PIN(AUDIO_OFF) | PIN(PA_CTRL) | PIN(EPD_POWER_N)
+                        | PIN(TOUCH_RESET) | PIN(EPD_DC) | PIN(EPD_RST),
         .mode = GPIO_MODE_OUTPUT,
     };
     const gpio_config_t in = {
@@ -47,10 +48,21 @@ esp_err_t board_power_on(void)
     };
     TRY(gpio_config(&out));
     TRY(gpio_config(&in));
+    TRY(gpio_set_level(PA_CTRL, 0));
     TRY(gpio_set_level(AUDIO_OFF, 1));
     TRY(gpio_set_level(EPD_POWER_N, 0));
     TRY(gpio_set_level(EPD_RST, 1));
     return gpio_set_level(TOUCH_RESET, 1);
+}
+
+void board_audio_power(bool on)
+{
+    gpio_set_level(AUDIO_OFF, on ? 0 : 1);
+}
+
+void board_audio_amp(bool on)
+{
+    gpio_set_level(PA_CTRL, on ? 1 : 0);
 }
 
 void board_poll_power(void)
@@ -71,15 +83,25 @@ void board_poll_power(void)
     }
 }
 
-esp_err_t board_touch_init(void)
+esp_err_t board_i2c_init(void)
 {
+    if (i2c_bus) return ESP_OK;
     const i2c_master_bus_config_t config = {
         .i2c_port = I2C_NUM_0, .sda_io_num = SDA, .scl_io_num = SCL,
         .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,
     };
-    i2c_master_bus_handle_t bus;
-    TRY(i2c_new_master_bus(&config, &bus));
+    return i2c_new_master_bus(&config, &i2c_bus);
+}
+
+i2c_master_bus_handle_t board_i2c_bus(void)
+{
+    return i2c_bus;
+}
+
+esp_err_t board_touch_init(void)
+{
+    TRY(board_i2c_init());
     pause_ms(100);
     TRY(gpio_set_level(TOUCH_RESET, 0));
     pause_ms(100);
@@ -88,8 +110,8 @@ esp_err_t board_touch_init(void)
     const i2c_device_config_t dev = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = FT6336, .scl_speed_hz = 400000,
     };
-    TRY(i2c_master_probe(bus, FT6336, 100));
-    return i2c_master_bus_add_device(bus, &dev, &touch);
+    TRY(i2c_master_probe(i2c_bus, FT6336, 100));
+    return i2c_master_bus_add_device(i2c_bus, &dev, &touch);
 }
 
 int board_touch_read(unsigned *x, unsigned *y)
